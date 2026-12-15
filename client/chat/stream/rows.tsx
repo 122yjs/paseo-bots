@@ -117,7 +117,7 @@ export function RowContent({ row, context, compactBottom }: { row: StreamRow; co
     case "handoff":
       return <HandoffCard colors={colors} compact={context.compact} card={row.card} onOpenChat={context.openBotChat} />;
     case "plugin-item":
-      return <PluginItemCard card={row.card} onOpenInPaseo={context.openInPaseo} />;
+      return <PluginItemCard colors={colors} compact={context.compact} card={row.card} onOpenInPaseo={context.openInPaseo} onSend={context.agentId ? context.sendToAgent : undefined} />;
     case "genui":
       return <GenuiBlock row={row} theme={context.theme} compact={context.compact} platform={context.platform} agentId={context.agentId} send={context.sendToAgent ?? noopSend} playAudio={context.playAudio ?? null} />;
   }
