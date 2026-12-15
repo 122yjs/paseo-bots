@@ -101,6 +101,7 @@ Open **Skills & Tools** at the bottom of the bot list, then switch items on for 
 - **MCP servers**: add one, or import from Claude Code, Claude Desktop or Cursor. Remote servers support OAuth.
 - **Connected apps**: sign in to [Composio](https://composio.dev) and connect Gmail, Slack, Notion and 2,000 more. Bots can have several named accounts per app, or be limited to read-only or chosen tools. Your credentials stay on the host.
 - **Paseo tools**: bots can start agents, open workspaces and terminals, set up schedules and use the browser.
+- **External handoff reports**: non-bot project agents can report finished, failed, or canceled turns back to an active bot chat (including after `paseo agent detach` or when continued by another agent in the same workspace) using agent metadata (`reportToAgentId`, optional `reportToBotId`), agent labels (`paseo-bots.report-to`, optional `paseo-bots.report-to-bot`), or workspace metadata (`reportToAgentId`, optional `reportToBotId`). Priority is agent metadata, then agent labels, then workspace metadata. Set `reportOnFinish: false` in metadata (or label `paseo-bots.report-on-finish: "false"`) to disable reporting.
 
 ### Avatars
 
