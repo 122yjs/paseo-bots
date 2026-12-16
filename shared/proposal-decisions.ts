@@ -32,7 +32,7 @@ export function applyProposalDecision(current: BotSettingsValues, prepared: Prep
       const bot = current.bots.find((entry) => entry.id === proposal.botId);
       if (!bot) throw new Error("The bot that proposed this no longer exists.");
       if (proposal.kind === "routine") {
-        const routine = { id: newRoutineId(), ...proposal.data, enabled: true, createdAt: now };
+        const routine = { id: newRoutineId(), ...proposal.data, enabled: true, archiveRunChat: false, createdAt: now };
         values = { ...current, bots: current.bots.map((entry) => entry.id === bot.id ? { ...entry, routines: [...entry.routines, routine] } : entry) };
       } else {
         if (!skill || skill.id !== proposal.data.name) throw new Error("Prepare the skill again before saving it.");

@@ -51,7 +51,7 @@ describe("what a bot won't do", () => {
       "Won't act on a schedule.",
       "Keeps skills and routines only after you confirm them.",
     ]);
-    const busy = makeBot({ modeId: "bypassPermissions", contactBots: "allow", apps: ["gmail"], routines: [{ id: "r", name: "r", prompt: "p", enabled: true, schedule: { kind: "webhook" }, resultsChatId: null, createdAt: "" }] });
+    const busy = makeBot({ modeId: "bypassPermissions", contactBots: "allow", apps: ["gmail"], routines: [{ id: "r", name: "r", prompt: "p", enabled: true, schedule: { kind: "webhook" }, resultsChatId: null, archiveRunChat: false, createdAt: "" }] });
     expect(botLimits(busy, { local: true, appsConfigured: true })).toEqual(["Keeps skills and routines only after you confirm them."]);
     expect(botLimits(busy, { local: false, appsConfigured: true })).toEqual(["Can't contact other bots.", "Has no connected apps."]);
   });

@@ -117,12 +117,18 @@ const UpdateBot = z.object({
 
 const DeleteBot = z.object({ type: z.literal("delete_bot"), bot: Ref("The bot") });
 
+const RoutineResultFields = {
+  results_chat_id: z.string().trim().min(1).max(100).nullable().optional().describe("ID of the bot's chat that receives run result cards. Use null to clear it."),
+  archive_run_chat: z.boolean().optional().describe("Archive a successful run's chat after its result card is posted. Requires a results chat."),
+};
+
 const AddRoutine = z.object({
   type: z.literal("add_routine"),
   bot: Ref("The bot that runs it"),
   name: z.string().min(1).max(80),
   instructions: z.string().min(1).max(20_000).describe("What to do on each run, written so it works without this chat."),
   schedule: ScheduleInput,
+  ...RoutineResultFields,
 });
 
 const UpdateRoutine = z.object({
@@ -133,6 +139,7 @@ const UpdateRoutine = z.object({
   instructions: z.string().min(1).max(20_000).optional(),
   schedule: ScheduleInput.optional(),
   enabled: z.boolean().optional().describe("false pauses it."),
+  ...RoutineResultFields,
 });
 
 const DeleteRoutine = z.object({ type: z.literal("delete_routine"), bot: Ref("The bot"), routine: Ref("The routine") });
@@ -507,7 +514,13 @@ function applyChange(values: BotSettingsValues, change: Change, context: ApplyCo
     }
     case "add_routine": {
       const bot = findBot(values, change.bot);
-      const routine = { id: newRoutineId(), name: change.name.trim(), prompt: change.instructions.trim(), enabled: true, schedule: scheduleFrom(change.schedule, new Date(context.now)), resultsChatId: null, createdAt: context.now };
+      const routine = {
+        id: newRoutineId(), name: change.name.trim(), prompt: change.instructions.trim(), enabled: true,
+        schedule: scheduleFrom(change.schedule, new Date(context.now)),
+        resultsChatId: change.results_chat_id ?? null,
+        archiveRunChat: change.archive_run_chat ?? false,
+        createdAt: context.now,
+      };
       return withBot(values, { ...bot, routines: [...bot.routines, routine] }, context);
     }
     case "update_routine": {
@@ -519,6 +532,8 @@ function applyChange(values: BotSettingsValues, change: Change, context: ApplyCo
         prompt: change.instructions?.trim() ?? routine.prompt,
         schedule: change.schedule ? scheduleFrom(change.schedule, new Date(context.now)) : routine.schedule,
         enabled: change.enabled ?? routine.enabled,
+        resultsChatId: change.results_chat_id === undefined ? routine.resultsChatId : change.results_chat_id,
+        archiveRunChat: change.archive_run_chat ?? routine.archiveRunChat,
       };
       return withBot(values, { ...bot, routines: bot.routines.map((entry) => (entry.id === routine.id ? updated : entry)) }, context);
     }
@@ -665,6 +680,13 @@ function scheduleText(input: z.infer<typeof ScheduleInput>): string {
   }
 }
 
+function routineResultText(change: z.infer<typeof AddRoutine> | z.infer<typeof UpdateRoutine>): string[] {
+  return [
+    ...(change.results_chat_id !== undefined ? [change.results_chat_id ? `posts results to chat ${change.results_chat_id}` : "keeps results in each run's chat"] : []),
+    ...(change.archive_run_chat !== undefined ? [change.archive_run_chat ? "archives successful run chats after posting results" : "turns off automatic run chat archiving"] : []),
+  ];
+}
+
 /** One Markdown line for the card, as the user reads the change. */
 export function describeChange(change: Change): string {
   switch (change.type) {
@@ -700,13 +722,14 @@ export function describeChange(change: Change): string {
     case "delete_bot":
       return `**Delete bot ${change.bot}**; its chats stay in Paseo's history`;
     case "add_routine":
-      return `**${change.bot}**: new routine "${change.name}", ${scheduleText(change.schedule)}`;
+      return `**${change.bot}**: new routine "${change.name}", ${[scheduleText(change.schedule), ...routineResultText(change)].join("; ")}`;
     case "update_routine": {
       const parts = [
         ...(change.name !== undefined ? [`renamed to "${change.name}"`] : []),
         ...(change.instructions !== undefined ? ["new instructions"] : []),
         ...(change.schedule ? [scheduleText(change.schedule)] : []),
         ...(change.enabled !== undefined ? [change.enabled ? "resumed" : "paused"] : []),
+        ...routineResultText(change),
       ];
       return `**${change.bot}**: routine "${change.routine}" ${parts.join("; ") || "unchanged"}`;
     }

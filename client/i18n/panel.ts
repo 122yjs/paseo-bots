@@ -582,6 +582,9 @@ export const panelStrings = defineStrings({
           resultsTitle: "Results",
           resultsInfo: "Every run has its own chat. A results chat also gets a card for each run with how it went.",
           postTo: "Post results to",
+          archiveRunChat: "Archive the run chat after success",
+          archiveRunChatHint: "Archives the run chat after its result card is posted. Failed runs stay available.",
+          archiveRunChatNeedsResults: "Choose a results chat to turn on automatic archiving.",
           create: "Create routine",
         },
         webhook: {
@@ -1167,6 +1170,9 @@ export const panelStrings = defineStrings({
           resultsTitle: "结果",
           resultsInfo: "每次运行都有自己的聊天。结果聊天还会为每次运行收到一张说明运行情况的卡片。",
           postTo: "将结果发布到",
+          archiveRunChat: "成功后归档运行聊天",
+          archiveRunChatHint: "结果卡片发布后归档运行聊天。失败的运行仍可查看。",
+          archiveRunChatNeedsResults: "选择结果聊天后即可开启自动归档。",
           create: "创建例行任务",
         },
         webhook: {

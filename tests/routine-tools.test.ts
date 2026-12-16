@@ -1,12 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { cancelRoutineRun, listRoutines, runRoutine } from "../server/tools/routines";
 import type { RoutineService } from "../server/routine-service";
-import type { Routine } from "../shared/bot";
+import { botSettings, type Routine } from "../shared/bot";
 import { QUIET_TOOLS } from "../shared/bot-tools";
+import { applyChanges, ChangesSchema } from "../shared/changes";
 import type { RoutineRun } from "../shared/rpc";
 import { fakeHost, makeBot, NOW } from "./helpers";
 
-const routine = (id: string, name = id): Routine => ({ id, name, prompt: "Check the inbox", enabled: true, schedule: { kind: "daily", time: "09:00", weekdays: [1, 2, 3, 4, 5], timeZone: "Europe/Prague" }, createdAt: NOW, resultsChatId: "results" });
+const routine = (id: string, name = id): Routine => ({ id, name, prompt: "Check the inbox", enabled: true, schedule: { kind: "daily", time: "09:00", weekdays: [1, 2, 3, 4, 5], timeZone: "Europe/Prague" }, createdAt: NOW, resultsChatId: "results", archiveRunChat: false });
 const run = (id: string): RoutineRun => ({ id, trigger: "manual", scheduledFor: NOW, startedAt: NOW, endedAt: null, status: "running", agentId: "run-chat", output: null, error: null });
 
 function fixture() {
@@ -26,6 +27,21 @@ function fixture() {
 }
 
 describe("routine tools", () => {
+  it("saves the results chat and automatic archiving from routine setup proposals", () => {
+    const context = { now: NOW, provider: "claude" };
+    const add = ChangesSchema.parse([
+      { type: "add_routine", bot: "Inbox", name: "Digest", instructions: "Check the inbox", schedule: { type: "webhook" }, results_chat_id: "results-chat", archive_run_chat: true },
+    ]);
+    const added = botSettings.schema.parse(applyChanges({ bots: [makeBot()], history: [] }, add, context));
+    expect(added.bots[0]!.routines[0]).toMatchObject({ resultsChatId: "results-chat", archiveRunChat: true });
+
+    const update = ChangesSchema.parse([
+      { type: "update_routine", bot: "Inbox", routine: "Digest", results_chat_id: null, archive_run_chat: false },
+    ]);
+    const updated = botSettings.schema.parse(applyChanges(added, update, context));
+    expect(updated.bots[0]!.routines[0]).toMatchObject({ resultsChatId: null, archiveRunChat: false });
+  });
+
   it("lists only the calling bot's schedules, explicit zones and bounded recent history", async () => {
     const f = fixture();
     const result = JSON.parse(await listRoutines.run(listRoutines.input.parse({ history_limit: 1 }), f.caller));

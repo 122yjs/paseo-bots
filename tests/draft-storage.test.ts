@@ -115,7 +115,7 @@ describe("bot autosave merges", () => {
   });
 
   it("merges independent edits and additions within routine arrays", () => {
-    const routine = { id: "r", name: "Routine", prompt: "old", enabled: true, schedule: { kind: "interval" as const, minutes: 30 }, resultsChatId: null, createdAt: NOW };
+    const routine = { id: "r", name: "Routine", prompt: "old", enabled: true, schedule: { kind: "interval" as const, minutes: 30 }, resultsChatId: null, archiveRunChat: false, createdAt: NOW };
     const base = makeBot({ routines: [routine] });
     const added = { ...routine, id: "other" };
     const current = { ...base, routines: [{ ...routine, enabled: false }, added] };
@@ -123,7 +123,7 @@ describe("bot autosave merges", () => {
   });
 
   it("does not resurrect concurrently deleted routines or drop newly granted skills", () => {
-    const routine = { id: "r", name: "Routine", prompt: "old", enabled: true, schedule: { kind: "interval" as const, minutes: 30 }, resultsChatId: null, createdAt: NOW };
+    const routine = { id: "r", name: "Routine", prompt: "old", enabled: true, schedule: { kind: "interval" as const, minutes: 30 }, resultsChatId: null, archiveRunChat: false, createdAt: NOW };
     const base = makeBot({ routines: [routine], skillIds: ["old"] });
     const current = { ...base, routines: [], skillIds: ["old", "remote"] };
     const next = mergeBotEdit(current, { base, patch: { routines: [{ ...routine, prompt: "changed" }], skillIds: ["local"] } });

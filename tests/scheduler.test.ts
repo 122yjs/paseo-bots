@@ -15,7 +15,7 @@ vi.mock("node:fs/promises", async (original) => {
 const local = (day: number, hour: number, minute = 0) => new Date(2026, 8, day, hour, minute);
 
 function routine(patch: Partial<Routine> = {}): Routine {
-  return { id: "rt-1", name: "Inbox check", prompt: "Check the inbox.", enabled: true, schedule: { kind: "cron", expression: "0 9 * * 1-5" }, resultsChatId: null, createdAt: local(1, 0).toISOString(), ...patch };
+  return { id: "rt-1", name: "Inbox check", prompt: "Check the inbox.", enabled: true, schedule: { kind: "cron", expression: "0 9 * * 1-5" }, resultsChatId: null, archiveRunChat: false, createdAt: local(1, 0).toISOString(), ...patch };
 }
 
 describe("routine schedules from chat", () => {
@@ -315,16 +315,17 @@ describe("the routine scheduler", () => {
     } finally { await f.close(); }
   });
 
-  it("does not let a delayed running card overwrite its final result", async () => {
+  it("archives the run chat only after the success card follows a delayed running card", async () => {
     const f = await fixture("rt-card-race");
-    (await f.host.bot("bot-r"))!.routines[0]!.resultsChatId = "results-chat";
+    Object.assign((await f.host.bot("bot-r"))!.routines[0]!, { resultsChatId: "results-chat", archiveRunChat: true });
     let release!: () => void;
     let entered!: () => void;
     const held = new Promise<void>((resolve) => { release = resolve; });
     const started = new Promise<void>((resolve) => { entered = resolve; });
     const published: string[] = [];
-    f.host.attach({ agents: { ref: () => ({
+    f.host.attach({ agents: { ref: (agentId: string) => ({
       refresh: async () => ({ agent: { status: "running" } }),
+      archive: async () => { published.push(`archived:${agentId}`); },
       timeline: { append: async (item: { data: { status: string } }) => {
         if (item.data.status === "running") { entered(); await held; }
         published.push(item.data.status);
@@ -338,8 +339,24 @@ describe("the routine scheduler", () => {
       await vi.waitFor(async () => expect((await f.scheduler.status()).routines["rt-card-race"]!.runs[0]!.status).toBe("succeeded"));
       release();
       await Promise.all([launching, finishing]);
-      expect(published).toEqual(["running", "succeeded"]);
+      expect(published).toEqual(["running", "succeeded", `archived:${run.agentId}`]);
     } finally { release(); await f.close(); }
+  });
+
+  it.each([
+    { reason: "the run failed", id: "rt-archive-failed", failed: true, resultsChatId: "results-chat", archiveRunChat: true },
+    { reason: "no results chat is set", id: "rt-archive-no-results", failed: false, resultsChatId: null, archiveRunChat: true },
+    { reason: "automatic archiving is off", id: "rt-archive-off", failed: false, resultsChatId: "results-chat", archiveRunChat: false },
+  ])("keeps the run chat when $reason", async ({ id, failed, resultsChatId, archiveRunChat }) => {
+    const f = await fixture(id);
+    Object.assign((await f.host.bot("bot-r"))!.routines[0]!, { resultsChatId, archiveRunChat });
+    const archive = vi.fn();
+    f.host.attach({ agents: { ref: () => ({ timeline: { append: async () => {} }, archive }) } } as never);
+    try {
+      const { run } = await f.scheduler.runNow("bot-r", id);
+      await f.scheduler.finished(id, run.agentId!, failed ? { kind: "failed", error: { message: "Check failed" } } : { kind: "completed" }, "");
+      expect(archive).not.toHaveBeenCalled();
+    } finally { await f.close(); }
   });
 
   it("retains active runs when recording missed scheduled occurrences", async () => {

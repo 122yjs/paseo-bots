@@ -3,7 +3,7 @@ import { RoutineStopRequests, routineStopNotice, visibleRoutineRuns } from "../c
 import type { Routine } from "../shared/bot";
 import { routineCancelRunRpc, type RoutineRun } from "../shared/rpc";
 
-const routine = (id: string): Routine => ({ id, name: id, prompt: "Check the inbox", enabled: true, schedule: { kind: "interval", minutes: 60 }, resultsChatId: null, createdAt: "2026-11-16T00:00:00Z" });
+const routine = (id: string): Routine => ({ id, name: id, prompt: "Check the inbox", enabled: true, schedule: { kind: "interval", minutes: 60 }, resultsChatId: null, archiveRunChat: false, createdAt: "2026-11-16T00:00:00Z" });
 const run = (id: string, status: RoutineRun["status"] = "running", at = "2026-11-16T01:00:00Z"): RoutineRun => ({ id, status, trigger: "manual", agentId: `agent-${id}`, startedAt: at, scheduledFor: at, endedAt: status === "running" ? null : at, output: null, error: null });
 const input = { botId: "bot-1", routineId: "routine-1", runId: "run-1" };
 

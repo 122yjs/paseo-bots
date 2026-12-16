@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Routine } from "../shared/bot";
 import { mergeRoutineEdits } from "../shared/routine-edit";
 
-const routine = (id: string): Routine => ({ id, name: id, prompt: "Check the inbox", enabled: true, schedule: { kind: "daily", time: "09:00", weekdays: [1] }, resultsChatId: null, createdAt: "2026-11-16T00:00:00Z" });
+const routine = (id: string): Routine => ({ id, name: id, prompt: "Check the inbox", enabled: true, schedule: { kind: "daily", time: "09:00", weekdays: [1] }, resultsChatId: null, archiveRunChat: false, createdAt: "2026-11-16T00:00:00Z" });
 
 describe("routine form concurrency", () => {
   it("keeps separate rapid pause actions", () => {

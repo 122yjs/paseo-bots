@@ -1,5 +1,5 @@
 import { useRpc } from "@getpaseo/plugin/client";
-import { copyText, Modal, SettingsAction, SettingsCard, SettingsRow, SettingsSection, SettingsSelect, useToast } from "@getpaseo/plugin/client/ui";
+import { copyText, Modal, SettingsAction, SettingsCard, SettingsRow, SettingsSection, SettingsSelect, SettingsSwitch, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, useRef, useState } from "react";
 import { View } from "react-native";
@@ -321,6 +321,7 @@ function RoutineForm({ colors, bot, host, hostTimeZone, routine, onCancel, onSub
   const [prompt, setPrompt] = useState(routine?.prompt ?? "");
   const [schedule, setSchedule] = useState<RoutineSchedule>(original);
   const [resultsChatId, setResultsChatId] = useState<string | null>(routine?.resultsChatId ?? null);
+  const [archiveRunChat, setArchiveRunChat] = useState(routine?.archiveRunChat ?? false);
   const [timeZone, setTimeZone] = useState((original.kind === "daily" || original.kind === "cron" ? original.timeZone : undefined) ?? hostTimeZone);
   const [intervalText, setIntervalText] = useState(String(original.kind === "interval" ? original.minutes : 60));
   const [cronText, setCronText] = useState(() => scheduleToCron(original) ?? "0 9 * * *");
@@ -354,13 +355,13 @@ function RoutineForm({ colors, bot, host, hostTimeZone, routine, onCancel, onSub
 
   const submit = () => {
     const firstLine = prompt.trim().split("\n")[0]!.slice(0, 60);
-    const base: Routine = routine ?? { id, name: "", prompt: "", enabled: true, schedule, resultsChatId: null, createdAt: new Date().toISOString() };
     if (!canSubmit) return;
+    const base = routine ?? { id, enabled: true, createdAt: new Date().toISOString() };
     const savedSchedule: RoutineSchedule = once ? { kind: "once", at: onceDate!.toISOString() }
       : interval ? { kind: "interval", minutes }
       : hook ? { kind: "webhook" }
       : { kind: "cron", expression: trimmedCron, timeZone };
-    onSubmit({ ...base, name: name.trim().slice(0, 80) || firstLine, prompt: prompt.trim(), schedule: savedSchedule, resultsChatId });
+    onSubmit({ ...base, name: name.trim().slice(0, 80) || firstLine, prompt: prompt.trim(), schedule: savedSchedule, resultsChatId, archiveRunChat });
   };
 
   return (
@@ -437,6 +438,13 @@ function RoutineForm({ colors, bot, host, hostTimeZone, routine, onCancel, onSub
         <SettingsSection title={t("routines.form.resultsTitle")} info={t("routines.form.resultsInfo")}>
           <SettingsCard>
             <SettingsSelect label={t("routines.form.postTo")} value={resultsChatId ?? OWN_CHAT} options={resultOptions} onValueChange={(value) => setResultsChatId(value === OWN_CHAT ? null : value)} />
+            <SettingsSwitch
+              label={t("routines.form.archiveRunChat")}
+              hint={resultsChatId ? t("routines.form.archiveRunChatHint") : t("routines.form.archiveRunChatNeedsResults")}
+              value={archiveRunChat}
+              disabled={!resultsChatId}
+              onValueChange={setArchiveRunChat}
+            />
           </SettingsCard>
         </SettingsSection>
         <SheetFooter>
