@@ -5,7 +5,7 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { copyText, Icon, SettingsAction, SettingsCard, useToast } from "@getpaseo/plugin/client/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, BackHandler, type LayoutRectangle, Platform, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, BackHandler, Dimensions, type LayoutRectangle, Platform, Pressable, Text, View } from "react-native";
 import { randomSeed } from "../shared/avatar";
 import { applyDefaults, DEFAULT_AUTO_RENAME, DEFAULT_BOT_DEFAULTS, DEFAULT_BOT_LIST_UI, EMPTY_LIBRARY, newBotId, newGroupId, presetFromBot, pushHistory, type Bot, type BotGroup, type BotListUi, type Library } from "../shared/bot";
 import { saveTeam, tabOf, teamTabs, withoutBot } from "../shared/groups";
@@ -13,7 +13,7 @@ import { addImportedBots } from "../shared/library";
 import { autoRenameModelLabel, displayTitle, startBotChat, syncBotWorkspaceTitle } from "../shared/chat";
 import { moveKey } from "../shared/sidebar";
 import { chatTranscript } from "../shared/transcript";
-import { chatRenameRpc, chatSuggestTitleRpc, ensureBotHomeRpc, MAX_CHAT_TITLE_CHARS, mountRpc, exportBotRpc, importBotRpc, importTeamRpc, systemPromptRpc } from "../shared/rpc";
+import { chatConfigureRpc, chatRenameRpc, chatSuggestTitleRpc, ensureBotHomeRpc, MAX_CHAT_TITLE_CHARS, mountRpc, exportBotRpc, importBotRpc, importTeamRpc, systemPromptRpc } from "../shared/rpc";
 import { botFromPreset, newBot } from "../shared/templates";
 import { AvatarTheme } from "./Avatar";
 import { AutoRenameDialog, botMenuEntries, chatMenuEntries, ExportDialog, NewBotDialog, RenameDialog } from "./BotDialogs";
@@ -33,7 +33,8 @@ import { TeamSheet } from "./teams/TeamSheet";
 import { TeamFileDialog } from "./teams/TeamFileDialog";
 import { TeamTabsRow, TeamTabSwitcher } from "./teams/TeamTabs";
 import { ResizeHandle, SlideOver } from "./ui/Columns";
-import { hasTouchScreen } from "./web";
+import { hasTouchScreen, webViewportWidth } from "./web";
+import { readCachedSurfaceWidth, rememberSurfaceWidth } from "./surface-width";
 import { fitColumns, isStacked, isTouchLayout } from "../shared/layout";
 import { confirmDialog, errorText, nativeTokens } from "./native";
 import { measureAnchor, MenuProvider, useMenu } from "./ui/Menu";
@@ -49,6 +50,7 @@ import { ui, useTypeScale } from "./typography";
 import { mergeBotEdit, type BotEdit } from "../shared/bot-edits";
 import { useSurfaceVisibility } from "./useSurfaceVisibility";
 import { useDraftStore } from "./chat/composer/drafts";
+import { applyDraftOverrideToBot, type ChatConfigPatch, type ChatControlOverride } from "./chat/composer/controls-logic";
 import { composerDraftKey, type ClientSlashCommandKind } from "./chat/composer/logic";
 import { beginDraftCreation } from "./chat/composer/draft-creation";
 
@@ -66,20 +68,36 @@ interface BotsSurfaceProps extends Omit<PluginScreenProps, "openScreen"> {
   openScreen?(input: PluginOpenScreenInput): void;
 }
 
+function currentViewportWidth(): number | null {
+  const webWidth = webViewportWidth();
+  if (webWidth !== null) return webWidth;
+  const nativeWidth = Dimensions?.get?.("window")?.width;
+  return typeof nativeWidth === "number" && nativeWidth > 0 ? nativeWidth : null;
+}
+
 export function BotsSurface(props: BotsSurfaceProps) {
   const { colors } = props.theme;
   useTooltipTheme(colors);
   // Narrow surfaces stack like phones; the width decides, so the first frame waits for it.
-  const [width, setWidth] = useState(0);
+  // Reusing the last measured width for the same viewport avoids a blank flash across route switches.
+  const [width, setWidth] = useState(() => readCachedSurfaceWidth(currentViewportWidth()));
   const stacked = isStacked(props.layout.compact, width);
   const layout = useMemo(() => ({ ...props.layout, compact: stacked }), [props.layout, stacked]);
   const ready = props.layout.compact || width > 0;
   return (
-    <View style={{ flex: 1, backgroundColor: colors.surface0 }} onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
+    <View
+      style={{ flex: 1, backgroundColor: colors.surface0 }}
+      onLayout={(event) => {
+        const measured = event.nativeEvent.layout.width;
+        if (measured <= 0) return;
+        rememberSurfaceWidth(measured, currentViewportWidth());
+        setWidth((current) => (current === measured ? current : measured));
+      }}
+    >
       {ready ? (
         <MenuProvider colors={colors} compact={stacked}>
           <AvatarTheme dark={nativeTokens(colors).dark}>
-            <BotsSurfaceContent {...props} layout={layout} hostCompact={props.layout.compact} />
+            <BotsSurfaceContent {...props} layout={layout} hostCompact={props.layout.compact} measuredWidth={width} />
           </AvatarTheme>
         </MenuProvider>
       ) : null}
@@ -88,7 +106,7 @@ export function BotsSurface(props: BotsSurfaceProps) {
 }
 
 
-function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = "bots", openScreen, hostCompact }: BotsSurfaceProps & { hostCompact: boolean }) {
+function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = "bots", openScreen, hostCompact, measuredWidth }: BotsSurfaceProps & { hostCompact: boolean; measuredWidth: number }) {
   const { colors } = theme;
   const { settings, latest, commit } = useBotSettings();
   const toast = useToast();
@@ -145,7 +163,6 @@ function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = 
   const keyboardHeight = useKeyboardHeight();
   /** The home indicator on phones; the keyboard covers it while it's up. */
   const bottomInset = keyboardHeight > 0 ? 0 : homeIndicatorInset();
-  const [surfaceWidth, setSurfaceWidth] = useState(0);
   /** Widths while a resize handle is being dragged; saved to the list UI on release. */
   const [dragWidths, setDragWidths] = useState<{ list?: number; panel?: number }>({});
   // Re-renders the whole surface when platform accessibility text scaling changes.
@@ -295,7 +312,7 @@ function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = 
 
   const listUi = uiOverride ?? settings.values.ui ?? DEFAULT_BOT_LIST_UI;
   const columns = fitColumns(
-    surfaceWidth || 1600,
+    measuredWidth || 1600,
     dragWidths.list ?? listUi.listWidth,
     panel.open && selection ? (dragWidths.panel ?? listUi.panelWidth) : null,
   );
@@ -656,6 +673,9 @@ function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = 
       onNewBot={() => setCreating(true)}
       onBotMenu={openBotMenu}
       onChatMenu={openChatMenu}
+      onReorderChats={(botId, order) =>
+        updateUi((current) => ({ ...current, chatOrder: { ...current.chatOrder, [botId]: order } }))
+      }
       onDisplayMenu={openDisplayMenu}
       onEditTeam={setEditingTeam}
       onTeamMap={() => routed ? openScreen!(teamMapScreen()) : setTeamMap(true)}
@@ -802,7 +822,6 @@ function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = 
       ref={surfaceVisibility.ref}
       collapsable={false}
       style={{ flex: 1, backgroundColor: colors.surface0, paddingBottom: keyboardHeight }}
-      onLayout={(event) => setSurfaceWidth(event.nativeEvent.layout.width)}
     >
       {routed ? (
         <View ref={paneRef} collapsable={false} style={{ flex: 1 }}>
@@ -924,6 +943,7 @@ function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = 
       ) : null}
       {autoRenameSettings ? (
         <AutoRenameDialog
+          colors={colors}
           localHost={localHost}
           initial={(settings.status === "ready" ? settings.values.autoRename : undefined) ?? DEFAULT_AUTO_RENAME}
           onSave={(autoRename) => void commit((values) => ({ ...values, autoRename }))}
@@ -1018,24 +1038,30 @@ function SelectedChat({ visible, colors, theme, bot, library, selection, selecti
   const ensureHome = useRpc(ensureBotHomeRpc);
   const compose = useRpc(systemPromptRpc);
   const mountServers = useRpc(mountRpc);
+  const configureRpc = useRpc(chatConfigureRpc);
+  const providers = useProviders(host);
   const queryClient = useQueryClient();
   const toast = useToast();
   const t = useStrings(surfaceStrings);
   const composerDrafts = useDraftStore();
+  const [draftOverride, setDraftOverride] = useState<ChatControlOverride>({});
+  const activeProviderId = chat.agent?.provider || bot.provider;
+  const providerEntry = providers.data?.find((entry) => entry.provider === activeProviderId) ?? null;
 
   const start = async (message: OutgoingMessage, title?: string) => {
     if (!host.api) throw new Error(t("surface.offline", { host: host.label }));
+    const effectiveBot = applyDraftOverrideToBot(bot, draftOverride);
     const release = beginDraftCreation(composerDrafts, composerDraftKey(host.key, bot.id, null));
     try {
       // The bot's folder holds its memory and skills even when it works elsewhere.
       const home = await ensureHome({ botId: bot.id });
-      const placement = bot.cwd ? { path: bot.cwd, projectRoot: null } : { path: home.path, projectRoot: home.root };
-      const { systemPrompt } = await compose({ bot, local: host.isLocal, message: message.text });
+      const placement = effectiveBot.cwd ? { path: effectiveBot.cwd, projectRoot: null } : { path: home.path, projectRoot: home.root };
+      const { systemPrompt } = await compose({ bot: effectiveBot, local: host.isLocal, message: message.text });
       // The plugin's tools and connected apps go through this host's relay, so only bots here get them.
       const agentId = newUuid();
-      const plugin = host.isLocal ? await mountServers({ botId: bot.id, agentId }) : {};
+      const plugin = host.isLocal ? await mountServers({ botId: effectiveBot.id, agentId }) : {};
       const id = await startBotChat(host.api, {
-        bot,
+        bot: effectiveBot,
         library,
         ...(host.isLocal ? { agentId } : {}),
         plugin,
@@ -1089,6 +1115,14 @@ function SelectedChat({ visible, colors, theme, bot, library, selection, selecti
     onArchived(chatId, kind);
   };
 
+  const configureChat = async (patch: ChatConfigPatch) => {
+    const id = selection.chatId;
+    if (!id) return;
+    await configureRpc({ agentId: id, ...patch });
+    if (host.api) await host.api.agents.ref(id).refresh().catch(() => {});
+    void queryClient.invalidateQueries({ queryKey: ["paseo-bots", "chats", host.key, bot.id] });
+  };
+
   return (
     <ChatPane
       colors={colors}
@@ -1107,6 +1141,10 @@ function SelectedChat({ visible, colors, theme, bot, library, selection, selecti
       onBotMenu={onBotMenu}
       onTogglePanel={onTogglePanel}
       onStart={start}
+      providerEntry={providerEntry}
+      draftOverride={draftOverride}
+      onDraftOverride={(patch) => setDraftOverride((current) => ({ ...current, ...patch }))}
+      onConfigureChat={selection.chatId && host.isLocal ? configureChat : undefined}
       onClientCommand={selection.chatId ? runClientCommand : undefined}
       onOpenChat={onOpenChat}
       onOpenBotChat={onOpenBotChat}
