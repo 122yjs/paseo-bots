@@ -88,7 +88,7 @@ declare const document: {
   createElement(tag: "canvas"): DomCanvas;
   createElement(tag: "style"): DomStyleNode;
   getElementById(id: string): DomStyleNode | null;
-  body: { appendChild(node: unknown): void };
+  body: { appendChild(node: unknown): void; style?: DomStyle };
   head: { appendChild(node: DomStyleNode): void } | null;
   activeElement: unknown;
   addEventListener(type: string, listener: (event: TooltipEvent) => void, capture: boolean): void;
@@ -107,6 +107,7 @@ const web = Platform.OS === "web";
 
 interface WebListNode {
   scrollHeight: number;
+  clientHeight?: number;
   firstElementChild: unknown;
   scroll(options: { top: number; behavior: "smooth" | "instant" }): void;
 }
@@ -131,6 +132,113 @@ export function watchWebListSize(list: WebList, changed: () => void): () => void
   observer.observe(node);
   if (node.firstElementChild) observer.observe(node.firstElementChild);
   return () => { disposed = true; observer.disconnect(); };
+}
+
+/**
+ * Align a forward web list at the bottom and keep pulling it down across initial
+ * layout measurements until height settles for `frames` consecutive rAF ticks (or
+ * `maxWaitMs` elapses), so the UI can stay hidden until landed at the end.
+ */
+export function settleWebListAtEnd(
+  list: WebList,
+  onSettled: () => void,
+  options?: { frames?: number; maxWaitMs?: number },
+): () => void {
+  const frames = options?.frames ?? 2;
+  const maxWaitMs = options?.maxWaitMs ?? 200;
+  if (!web || !list) {
+    onSettled();
+    return () => {};
+  }
+  const node = list.getScrollableNode() as WebListNode | null;
+  if (!node) {
+    onSettled();
+    return () => {};
+  }
+  node.scroll({ top: node.scrollHeight, behavior: "instant" });
+  const globals = globalThis as {
+    requestAnimationFrame?: (callback: () => void) => number;
+    cancelAnimationFrame?: (id: number) => void;
+  };
+  const raf = globals.requestAnimationFrame;
+  const caf = globals.cancelAnimationFrame;
+  if (typeof raf !== "function") {
+    onSettled();
+    return () => {};
+  }
+  let disposed = false;
+  let settled = false;
+  let rafId: number | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let lastHeight = node.scrollHeight;
+  let lastViewport = node.clientHeight ?? 0;
+  let stableFrames = 0;
+
+  let observer: ResizeObserverLike | null = null;
+  const cleanup = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (rafId !== null && typeof caf === "function") {
+      caf(rafId);
+      rafId = null;
+    }
+    observer?.disconnect();
+  };
+
+  const finish = () => {
+    if (settled || disposed) return;
+    settled = true;
+    cleanup();
+    node.scroll({ top: node.scrollHeight, behavior: "instant" });
+    onSettled();
+  };
+
+  observer = ResizeObserverCtor
+    ? new ResizeObserverCtor(() => {
+        if (disposed || settled) return;
+        const height = node.scrollHeight;
+        const viewport = node.clientHeight ?? 0;
+        if (height !== lastHeight || viewport !== lastViewport) {
+          lastHeight = height;
+          lastViewport = viewport;
+          stableFrames = 0;
+        }
+        node.scroll({ top: height, behavior: "instant" });
+      })
+    : null;
+  observer?.observe(node);
+  if (node.firstElementChild) observer?.observe(node.firstElementChild);
+
+  const tick = () => {
+    rafId = null;
+    if (disposed || settled) return;
+    const height = node.scrollHeight;
+    const viewport = node.clientHeight ?? 0;
+    const measured = height > 0 && (typeof node.clientHeight !== "number" || node.clientHeight > 0);
+    if (measured && height === lastHeight && viewport === lastViewport) {
+      stableFrames += 1;
+    } else {
+      lastHeight = height;
+      lastViewport = viewport;
+      stableFrames = 0;
+    }
+    node.scroll({ top: height, behavior: "instant" });
+    if (stableFrames >= frames) {
+      finish();
+      return;
+    }
+    rafId = raf(tick);
+  };
+
+  timer = setTimeout(finish, maxWaitMs);
+  rafId = raf(tick);
+
+  return () => {
+    disposed = true;
+    cleanup();
+  };
 }
 
 interface SidebarNode extends SurfaceElement {
@@ -723,6 +831,13 @@ const COMPACT_WIDTH = 720;
 const UI_FONT = "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
 
 
+/** Current browser viewport width, or null off the web. */
+export function webViewportWidth(): number | null {
+  return web && typeof window !== "undefined" && typeof window.innerWidth === "number" && window.innerWidth > 0
+    ? window.innerWidth
+    : null;
+}
+
 export function webTooltipsShown(): boolean {
   return web && typeof window !== "undefined" && window.innerWidth >= COMPACT_WIDTH;
 }
@@ -837,5 +952,434 @@ export function installWebTooltips(appearance: () => WebTooltipAppearance): () =
     document.removeEventListener("keydown", key, true);
     document.removeEventListener("scroll", hide, true);
     document.removeEventListener("wheel", hide, true);
+  };
+}
+
+// ---------------------------------------------------------------- sidebar chat drag reorder
+
+export interface SidebarChatDragState {
+  draggedChatId: string | null;
+}
+
+interface DragRowElement {
+  style?: DomStyle;
+  getAttribute?(name: string): string | null;
+  getBoundingClientRect(): { top: number; bottom: number };
+  closest?(selector: string): DragRowElement | null;
+}
+interface DragGroupElement extends DomElement {
+  querySelectorAll?(selector: string): ArrayLike<DragRowElement>;
+  contains?(node: unknown): boolean;
+}
+interface DragPointerEvent {
+  button?: number;
+  /** Pressed buttons; 0 means none (undefined when the event doesn't say). */
+  buttons?: number;
+  pointerId?: number;
+  pointerType?: string;
+  clientX: number;
+  clientY: number;
+  target?: unknown;
+  preventDefault?(): void;
+}
+interface DragClickEvent {
+  preventDefault?(): void;
+  stopPropagation?(): void;
+}
+interface DragScrollNode {
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  getBoundingClientRect(): { top: number; bottom: number };
+  scroll(options: { top: number; behavior: "instant" }): void;
+}
+interface GlobalEventHost {
+  addEventListener?(type: string, listener: (event: unknown) => void, capture?: boolean): void;
+  removeEventListener?(type: string, listener: (event: unknown) => void, capture?: boolean): void;
+}
+
+const DRAG_THRESHOLD_PX = 5;
+const AUTOSCROLL_EDGE_PX = 36;
+const AUTOSCROLL_MAX_STEP_PX = 10;
+const CHAT_ROW_SELECTOR = '[data-testid^="bot-chat-"]';
+const CHAT_KEBAB_SELECTOR = '[data-testid="chat-row-kebab"]';
+const CHAT_TEST_ID_PREFIX = "bot-chat-";
+const DRAG_SHADOW = "0 6px 20px rgba(0, 0, 0, 0.22)";
+const SIBLING_TRANSITION = "transform 180ms cubic-bezier(0.2, 0, 0, 1)";
+const MANAGED_STYLE_KEYS = ["transform", "transition", "opacity", "zIndex", "boxShadow", "pointerEvents", "willChange"] as const;
+type ManagedStyleKey = typeof MANAGED_STYLE_KEYS[number];
+
+interface RowSnapshot {
+  el: DragRowElement;
+  top: number;
+  bottom: number;
+  mid: number;
+  saved: Partial<Record<ManagedStyleKey, string | undefined>>;
+}
+
+/**
+ * Web-only pointer drag reordering for unpinned chat rows inside one BotGroup.
+ * Lifts the dragged row along the vertical axis inside the group bounds and smoothly
+ * reflows sibling rows like Paseo's native sidebar. Ignores touch, right-click, kebab, and < 5px clicks.
+ */
+export function listenForSidebarChatReorder(
+  groupRef: unknown,
+  scrollList: WebList,
+  options: {
+    enabled: boolean;
+    onStateChange(state: SidebarChatDragState): void;
+    onDrop(chatId: string, targetIndex: number): void;
+  },
+): () => void {
+  if (!web || !options.enabled) return () => {};
+  const groupNode = domNode(groupRef) as DragGroupElement | null;
+  if (!groupNode || typeof groupNode.querySelectorAll !== "function") return () => {};
+
+  const winHost = typeof window !== "undefined" ? (window as unknown as GlobalEventHost) : undefined;
+  const globalHost = globalThis as unknown as GlobalEventHost;
+  const eventHost = typeof winHost?.addEventListener === "function" ? winHost : globalHost;
+  if (typeof eventHost.addEventListener !== "function") return () => {};
+
+  const globals = globalThis as {
+    requestAnimationFrame?: (callback: () => void) => number;
+    cancelAnimationFrame?: (id: number) => void;
+  };
+
+  interface ActiveSession {
+    pointerId: number;
+    chatId: string;
+    startX: number;
+    startY: number;
+    lastY: number;
+    active: boolean;
+    fromIndex: number;
+    targetIndex: number;
+    startScrollTop: number;
+    draggedSpan: number;
+    minDy: number;
+    maxDy: number;
+    baseline: RowSnapshot[];
+    savedCursor?: string;
+    savedUserSelect?: string;
+  }
+
+  let session: ActiveSession | null = null;
+  let rafId: number | null = null;
+  let clickSuppressor: ((event: unknown) => void) | null = null;
+  let clickTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const stopClickSuppressor = () => {
+    if (clickTimer !== null) {
+      clearTimeout(clickTimer);
+      clickTimer = null;
+    }
+    if (clickSuppressor) {
+      eventHost.removeEventListener?.("click", clickSuppressor, true);
+      clickSuppressor = null;
+    }
+  };
+
+  const suppressNextClick = () => {
+    stopClickSuppressor();
+    const handler = (raw: unknown) => {
+      const click = raw as DragClickEvent | undefined;
+      click?.preventDefault?.();
+      click?.stopPropagation?.();
+      stopClickSuppressor();
+    };
+    clickSuppressor = handler;
+    eventHost.addEventListener?.("click", handler, true);
+    clickTimer = setTimeout(stopClickSuppressor, 0);
+  };
+
+  const stopAutoScroll = () => {
+    if (rafId !== null) {
+      globals.cancelAnimationFrame?.(rafId);
+      rafId = null;
+    }
+  };
+
+  const readScrollTop = (): number => {
+    const node = scrollList?.getScrollableNode() as Partial<DragScrollNode> | null | undefined;
+    return typeof node?.scrollTop === "number" ? node.scrollTop : 0;
+  };
+
+  const readRows = () =>
+    Array.from(groupNode.querySelectorAll?.(CHAT_ROW_SELECTOR) ?? []).filter((row) =>
+      groupNode.contains ? groupNode.contains(row) : true,
+    );
+
+  const captureBaseline = (current: ActiveSession): boolean => {
+    const rows = readRows();
+    const fromIndex = rows.findIndex((row) => row.getAttribute?.("data-testid") === `${CHAT_TEST_ID_PREFIX}${current.chatId}`);
+    if (fromIndex === -1 || rows.length < 2) return false;
+
+    const baseline: RowSnapshot[] = rows.map((el) => {
+      const rect = el.getBoundingClientRect();
+      const saved: Partial<Record<ManagedStyleKey, string | undefined>> = {};
+      if (el.style) {
+        for (const key of MANAGED_STYLE_KEYS) saved[key] = el.style[key];
+      }
+      return {
+        el,
+        top: rect.top,
+        bottom: rect.bottom,
+        mid: rect.top + (rect.bottom - rect.top) / 2,
+        saved,
+      };
+    });
+
+    const first = baseline[0]!;
+    const last = baseline[baseline.length - 1]!;
+    const dragged = baseline[fromIndex]!;
+    const draggedSpan =
+      fromIndex < baseline.length - 1
+        ? baseline[fromIndex + 1]!.top - dragged.top
+        : dragged.bottom - baseline[fromIndex - 1]!.bottom;
+
+    current.fromIndex = fromIndex;
+    current.targetIndex = fromIndex;
+    current.startScrollTop = readScrollTop();
+    current.draggedSpan = Math.max(0, draggedSpan);
+    current.minDy = first.top - dragged.top;
+    current.maxDy = last.bottom - dragged.bottom;
+    current.baseline = baseline;
+    return true;
+  };
+
+  const applyLayout = (current: ActiveSession, clientY: number) => {
+    const scrollDelta = readScrollTop() - current.startScrollTop;
+    const rawDy = clientY - current.startY + scrollDelta;
+    const dy = Math.max(current.minDy, Math.min(current.maxDy, rawDy));
+    const dragged = current.baseline[current.fromIndex]!;
+    const dragCenter = dragged.mid + dy;
+
+    let targetIndex = current.fromIndex;
+    if (dy > 0) {
+      for (let i = current.fromIndex + 1; i < current.baseline.length; i++) {
+        const row = current.baseline[i]!;
+        if (dragCenter >= row.mid || (i === current.baseline.length - 1 && dy >= current.maxDy - 1 && rawDy > 0)) {
+          targetIndex = i;
+        }
+      }
+    } else if (dy < 0) {
+      for (let i = current.fromIndex - 1; i >= 0; i--) {
+        const row = current.baseline[i]!;
+        if (dragCenter <= row.mid || (i === 0 && dy <= current.minDy + 1 && rawDy < 0)) {
+          targetIndex = i;
+        }
+      }
+    }
+    current.targetIndex = targetIndex;
+
+    if (dragged.el.style) {
+      dragged.el.style.transform = `translate3d(0px, ${Math.round(dy)}px, 0px) scale(1.02)`;
+      dragged.el.style.transition = "none";
+      dragged.el.style.opacity = "0.92";
+      dragged.el.style.zIndex = "1000";
+      dragged.el.style.boxShadow = DRAG_SHADOW;
+      dragged.el.style.pointerEvents = "none";
+      dragged.el.style.willChange = "transform";
+    }
+
+    for (let i = 0; i < current.baseline.length; i++) {
+      if (i === current.fromIndex) continue;
+      const style = current.baseline[i]!.el.style;
+      if (!style) continue;
+      let shift = 0;
+      if (current.fromIndex < targetIndex && i > current.fromIndex && i <= targetIndex) {
+        shift = -current.draggedSpan;
+      } else if (current.fromIndex > targetIndex && i >= targetIndex && i < current.fromIndex) {
+        shift = current.draggedSpan;
+      }
+      style.transform = shift === 0 ? "" : `translate3d(0px, ${Math.round(shift)}px, 0px)`;
+      style.transition = SIBLING_TRANSITION;
+      style.zIndex = "1";
+      style.pointerEvents = "none";
+      style.willChange = "transform";
+    }
+  };
+
+  const restoreRows = (current: ActiveSession) => {
+    for (const row of current.baseline) {
+      const style = row.el.style;
+      if (!style) continue;
+      for (const key of MANAGED_STYLE_KEYS) {
+        style[key] = row.saved[key] ?? "";
+      }
+    }
+  };
+
+  const restoreBodyStyle = (current: ActiveSession) => {
+    if (!current.active || typeof document === "undefined" || !document.body?.style) return;
+    document.body.style.cursor = current.savedCursor;
+    document.body.style.userSelect = current.savedUserSelect;
+  };
+
+  const cleanupSession = (emitReset: boolean) => {
+    stopAutoScroll();
+    const current = session;
+    session = null;
+    eventHost.removeEventListener?.("pointermove", onPointerMove, true);
+    eventHost.removeEventListener?.("pointerup", onPointerUp, true);
+    eventHost.removeEventListener?.("pointercancel", onCancel, true);
+    eventHost.removeEventListener?.("keydown", onKeyDown, true);
+    eventHost.removeEventListener?.("blur", onBlur, false);
+    if (!current) return;
+    if (current.active) restoreRows(current);
+    restoreBodyStyle(current);
+    if (emitReset && current.active) options.onStateChange({ draggedChatId: null });
+  };
+
+  const scrollStep = (current: ActiveSession, clientY: number): number => {
+    const node = scrollList?.getScrollableNode() as Partial<DragScrollNode> | null | undefined;
+    if (
+      !node ||
+      typeof node.getBoundingClientRect !== "function" ||
+      typeof node.scroll !== "function" ||
+      typeof node.scrollTop !== "number" ||
+      typeof node.scrollHeight !== "number" ||
+      typeof node.clientHeight !== "number"
+    ) {
+      return 0;
+    }
+    const rawDy = clientY - current.startY + (node.scrollTop - current.startScrollTop);
+    const box = node.getBoundingClientRect();
+    let delta = 0;
+    if (clientY < box.top + AUTOSCROLL_EDGE_PX && node.scrollTop > 0 && rawDy > current.minDy) {
+      delta = -Math.max(1, Math.round(((box.top + AUTOSCROLL_EDGE_PX - clientY) / AUTOSCROLL_EDGE_PX) * AUTOSCROLL_MAX_STEP_PX));
+    } else if (clientY > box.bottom - AUTOSCROLL_EDGE_PX && node.scrollTop < node.scrollHeight - node.clientHeight && rawDy < current.maxDy) {
+      delta = Math.max(1, Math.round(((clientY - (box.bottom - AUTOSCROLL_EDGE_PX)) / AUTOSCROLL_EDGE_PX) * AUTOSCROLL_MAX_STEP_PX));
+    }
+    if (delta === 0) return 0;
+    const prevTop = node.scrollTop;
+    const nextTop = Math.max(0, Math.min(node.scrollHeight - node.clientHeight, prevTop + delta));
+    if (nextTop === prevTop) return 0;
+    node.scroll({ top: nextTop, behavior: "instant" });
+    return nextTop - prevTop;
+  };
+
+  const scheduleAutoScroll = () => {
+    if (rafId !== null || typeof globals.requestAnimationFrame !== "function") return;
+    const tick = () => {
+      rafId = null;
+      if (!session?.active) return;
+      const moved = scrollStep(session, session.lastY);
+      if (moved === 0) return;
+      applyLayout(session, session.lastY);
+      rafId = globals.requestAnimationFrame?.(tick) ?? null;
+    };
+    rafId = globals.requestAnimationFrame(tick);
+  };
+
+  const onPointerMove = (raw: unknown) => {
+    const event = raw as DragPointerEvent;
+    if (!session || (event.pointerId ?? 0) !== session.pointerId) return;
+    // A release outside the window can be missed; never drag with no button held.
+    if (event.buttons === 0) {
+      cleanupSession(true);
+      return;
+    }
+    session.lastY = event.clientY;
+    if (!session.active) {
+      if (Math.hypot(event.clientX - session.startX, event.clientY - session.startY) < DRAG_THRESHOLD_PX) return;
+      if (!captureBaseline(session)) {
+        cleanupSession(false);
+        return;
+      }
+      session.active = true;
+      if (typeof document !== "undefined" && document.body?.style) {
+        session.savedCursor = document.body.style.cursor;
+        session.savedUserSelect = document.body.style.userSelect;
+        document.body.style.cursor = "grabbing";
+        document.body.style.userSelect = "none";
+      }
+      applyLayout(session, event.clientY);
+      options.onStateChange({ draggedChatId: session.chatId });
+    } else {
+      applyLayout(session, event.clientY);
+    }
+    event.preventDefault?.();
+    if (scrollStep(session, event.clientY) !== 0) {
+      applyLayout(session, event.clientY);
+      scheduleAutoScroll();
+    } else {
+      stopAutoScroll();
+    }
+  };
+
+  const onPointerUp = (raw: unknown) => {
+    const event = raw as DragPointerEvent;
+    if (!session || (event.pointerId ?? 0) !== session.pointerId) return;
+    const current = session;
+    const finalY = typeof event.clientY === "number" ? event.clientY : current.lastY;
+    if (current.active) {
+      applyLayout(current, finalY);
+      suppressNextClick();
+    }
+    const droppedTo = current.active && current.targetIndex !== current.fromIndex ? current.targetIndex : null;
+    cleanupSession(true);
+    if (droppedTo !== null) {
+      options.onDrop(current.chatId, droppedTo);
+    }
+  };
+
+  const onCancel = (raw: unknown) => {
+    const event = raw as DragPointerEvent;
+    if (!session || (event.pointerId !== undefined && event.pointerId !== session.pointerId)) return;
+    cleanupSession(true);
+  };
+
+  const onKeyDown = (raw: unknown) => {
+    const event = raw as { key?: string; preventDefault?(): void };
+    if (!session || event.key !== "Escape") return;
+    if (session.active) event.preventDefault?.();
+    cleanupSession(true);
+  };
+
+  const onBlur = () => {
+    if (session) cleanupSession(true);
+  };
+
+  const onPointerDown = (raw: unknown) => {
+    const event = raw as DragPointerEvent;
+    if (session) return;
+    if (event.button !== undefined && event.button !== 0) return;
+    if (event.pointerType === "touch") return;
+    const target = event.target as DragRowElement | null | undefined;
+    if (target?.closest?.(CHAT_KEBAB_SELECTOR)) return;
+    const row = target?.closest?.(CHAT_ROW_SELECTOR);
+    if (!row || (groupNode.contains && !groupNode.contains(row))) return;
+    const testId = row.getAttribute?.("data-testid") ?? "";
+    const chatId = testId.startsWith(CHAT_TEST_ID_PREFIX) ? testId.slice(CHAT_TEST_ID_PREFIX.length) : "";
+    if (!chatId || readRows().length < 2) return;
+
+    session = {
+      pointerId: event.pointerId ?? 0,
+      chatId,
+      startX: event.clientX,
+      startY: event.clientY,
+      lastY: event.clientY,
+      active: false,
+      fromIndex: -1,
+      targetIndex: -1,
+      startScrollTop: 0,
+      draggedSpan: 0,
+      minDy: 0,
+      maxDy: 0,
+      baseline: [],
+    };
+    eventHost.addEventListener?.("pointermove", onPointerMove, true);
+    eventHost.addEventListener?.("pointerup", onPointerUp, true);
+    eventHost.addEventListener?.("pointercancel", onCancel, true);
+    eventHost.addEventListener?.("keydown", onKeyDown, true);
+    eventHost.addEventListener?.("blur", onBlur, false);
+  };
+
+  groupNode.addEventListener("pointerdown", onPointerDown as unknown as (event: DomEvent) => void);
+  return () => {
+    groupNode.removeEventListener("pointerdown", onPointerDown as unknown as (event: DomEvent) => void);
+    cleanupSession(true);
+    stopClickSuppressor();
   };
 }
