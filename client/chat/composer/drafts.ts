@@ -33,9 +33,9 @@ export function useDraftAttachmentPending(store: ComposerDraftStore, key: string
   );
 }
 
-export async function insertDraftText(store: ComposerDraftStore, key: string, text: string): Promise<void> {
+export async function insertDraftText(store: ComposerDraftStore, key: string, text: string, focus = true): Promise<void> {
   if (!text.trim()) return;
-  await mutateDraft(store, key, (current) => ({ ...current, text: appendDraftText(current.text, text) }), { focus: true });
+  await mutateDraft(store, key, (current) => ({ ...current, text: appendDraftText(current.text, text) }), { focus });
 }
 
 // ---------------------------------------------------------------- queue

@@ -361,6 +361,10 @@ export const chatStrings = defineStrings({
       genui: {
         renderFailed: "This card couldn't be rendered",
         openChat: "Open this chat to view the card",
+        feedback: "Card feedback ({{number}})",
+        removeFeedback: "Remove {{text}}",
+        clearFeedback: "Clear all",
+        putInInput: "Put in input",
       },
       sources: {
         title: "Sources",
@@ -757,6 +761,10 @@ export const chatStrings = defineStrings({
       genui: {
         renderFailed: "无法渲染此卡片",
         openChat: "打开此聊天以查看卡片",
+        feedback: "卡片反馈（{{number}}）",
+        removeFeedback: "移除 {{text}}",
+        clearFeedback: "全部清除",
+        putInInput: "放入输入框",
       },
       sources: {
         title: "来源",
@@ -1153,6 +1161,10 @@ export const chatStrings = defineStrings({
       genui: {
         renderFailed: "이 카드를 표시할 수 없어요",
         openChat: "카드를 보려면 이 채팅을 열어 주세요",
+        feedback: "카드 피드백 {{number}}개",
+        removeFeedback: "{{text}} 삭제",
+        clearFeedback: "모두 지우기",
+        putInInput: "입력창에 넣기",
       },
       sources: {
         title: "출처",

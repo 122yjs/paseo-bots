@@ -15,6 +15,7 @@ import { useAgentStepsLevel } from "./chat/stream/steps-preference";
 import { BookmarksSheet, useMessageBookmarks } from "./chat/Bookmarks";
 import { pendingBookmarkReveal, requestBookmarkReveal, takeBookmarkReveal } from "./chat/bookmark-reveal";
 import { insertDraftText, useDraftStore } from "./chat/composer/drafts";
+import { focusDraftInput } from "./chat/composer/draft-mutations";
 import type { ChatConfigPatch, ChatControlOverride, ProviderCatalogEntry } from "./chat/composer/controls-logic";
 import { composerDraftKey, type ClientSlashCommandKind } from "./chat/composer/logic";
 import { useChatSubagents, type BotHost } from "./data";
@@ -108,8 +109,15 @@ export function ChatPane({ colors, theme, playAudio, bot, host, chat, chatId, pa
   useEffect(() => setFindOpen(false), [chatId]);
   // ⌘F / Ctrl+F finds in the open chat on the desktop.
   useEffect(() => (canFind ? listenForFind(() => setFindOpen(true)) : undefined), [canFind]);
-  const useDraft = async (text: string) => {
-    try { await insertDraftText(draftStore, composerDraftKey(host.key, bot.id, chatId), text); }
+  const draftKey = composerDraftKey(host.key, bot.id, chatId, forkId);
+  const useDraft = (text: string, focus = true) => insertDraftText(draftStore, draftKey, text, focus);
+  // GenUI awaits both steps before clearing feedback. Let failures reach the card or bar.
+  const genuiDraft = {
+    onDraft: (text: string) => useDraft(text, false),
+    onFocusInput: () => focusDraftInput(draftStore, draftKey),
+  };
+  const addToReply = async (text: string) => {
+    try { await useDraft(text); }
     catch (error) { toast.error(errorText(error)); }
   };
   const openBookmark = (bookmark: MessageBookmark) => {
@@ -149,9 +157,10 @@ export function ChatPane({ colors, theme, playAudio, bot, host, chat, chatId, pa
           ) : null}
         </View>
       ) : (
-        <ChatStream key={chatId} colors={colors} theme={theme} chat={chat} api={host.api} agentId={chatId} compact={layout.compact} platform={layout.platform} typeVersion={typeVersion} playAudio={playAudio} onOpenChat={onOpenChat} onOpenBotChat={onOpenBotChat} onOpenInPaseo={onOpenInPaseo} voice={bot.voice} findOpen={findOpen} onCloseFind={() => setFindOpen(false)} onUseDraft={(text) => void useDraft(text)}
+        <ChatStream key={chatId} colors={colors} theme={theme} chat={chat} api={host.api} agentId={chatId} compact={layout.compact} platform={layout.platform} typeVersion={typeVersion} playAudio={playAudio} onOpenChat={onOpenChat} onOpenBotChat={onOpenBotChat} onOpenInPaseo={onOpenInPaseo} voice={bot.voice} findOpen={findOpen} onCloseFind={() => setFindOpen(false)} onUseDraft={addToReply}
+          genuiDraft={genuiDraft}
           onFork={onFork}
-          onQuote={(row) => { try { void useDraft(quoteMessage(row.text, row.kind)); } catch (error) { toast.error(errorText(error)); } }}
+          onQuote={(row) => { try { void addToReply(quoteMessage(row.text, row.kind)); } catch (error) { toast.error(errorText(error)); } }}
           bookmarkedRows={saved.savedRows}
           onBookmark={saved.ready ? (row, keep) => void saved.change({ botId: bot.id, hostId: host.key, chatId, rowKey: row.key, role: row.kind, chatTitle: title.slice(0, 200), messageAt: row.timestamp, createdAt: new Date().toISOString() }, keep) : undefined}
           revealBookmark={revealBookmark} onRevealComplete={() => setRevealBookmark(null)}
@@ -171,6 +180,7 @@ export function ChatPane({ colors, theme, playAudio, bot, host, chat, chatId, pa
       {drift && chatId ? <DriftNotice key={`${chatId}:${drift.provider}:${drift.setup}`} colors={colors} drift={drift} onNewChat={onNewChat} /> : null}
       <Composer
         colors={colors}
+        genuiDraft={genuiDraft}
         bot={bot}
         host={host}
         agentId={chatId}

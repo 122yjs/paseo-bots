@@ -26,7 +26,7 @@ import { HandoffCard } from "./HandoffCard";
 import { PluginItemCard } from "./PluginItemCard";
 import { extractToolSources } from "../../../shared/tool-results";
 import { SourceCards } from "./SourceCards";
-import { GenuiBlock } from "./GenuiBlock";
+import { GenuiBlock, type GenuiDraft } from "./GenuiBlock";
 import { useStrings } from "../../i18n";
 import { chatStrings } from "../../i18n/chat";
 import { CopyButton, ExpandableBadge, isWeb, MessageAction, SpeakButton, Spinner } from "./ui";
@@ -67,6 +67,7 @@ export interface RowContext {
   /** The row of the current find match. */
   highlightKey?: string | null;
   useDraft?(text: string): void;
+  genuiDraft?: GenuiDraft;
   forkMessage?(row: import("./fork").ForkRow): void;
   quoteMessage?(row: Extract<StreamRow, { kind: "user" | "assistant" }>): void;
   bookmarkMessage?(row: Extract<StreamRow, { kind: "user" | "assistant" }>, saved: boolean): void;
@@ -121,7 +122,7 @@ export function RowContent({ row, context, compactBottom }: { row: StreamRow; co
     case "plugin-item":
       return <PluginItemCard card={row.card} onOpenInPaseo={context.openInPaseo} />;
     case "genui":
-      return <GenuiBlock row={row} theme={context.theme} compact={context.compact} platform={context.platform} agentId={context.agentId} send={context.sendToAgent ?? noopSend} playAudio={context.playAudio ?? null} />;
+      return <GenuiBlock row={row} theme={context.theme} compact={context.compact} platform={context.platform} agentId={context.agentId} send={context.sendToAgent ?? noopSend} playAudio={context.playAudio ?? null} {...context.genuiDraft} />;
   }
 }
 
