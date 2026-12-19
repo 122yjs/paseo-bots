@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { listChatSubagents, sortSubagents } from "../client/chat-directory";
 import { canStopSubagent, subagentModelLabel, summarizeSubagents } from "../client/chat/subagents-logic";
 import type { PaseoAgent } from "../client/paseo";
+import { REPORT_TO_METADATA } from "../shared/handoff";
 
 vi.mock("react-native", () => ({ Platform: { OS: "web" } }));
 
@@ -28,6 +29,8 @@ function makeAgent(
 }
 
 describe("listChatSubagents", () => {
+  const marker = (chatId: string) => ({ [REPORT_TO_METADATA]: { chatId, markedAt: "2026-12-15T00:00:00Z" } });
+
   it("queries with parent label + includeBackground and filters non-subagent records", async () => {
     const list = vi
       .fn()
@@ -47,7 +50,8 @@ describe("listChatSubagents", () => {
           { agent: makeAgent("waiting", { status: "idle", waitingOn: 1, updatedAt: "2026-12-16T02:00:00Z" } as Partial<PaseoAgent>) },
         ],
         pageInfo: { hasMore: false, nextCursor: null },
-      });
+      })
+      .mockResolvedValueOnce({ entries: [] });
 
     const result = await listChatSubagents({ agents: { list } } as never, "parent-1");
     expect(result.map((agent) => agent.id)).toEqual(["working", "waiting", "done-new"]);
@@ -69,9 +73,49 @@ describe("listChatSubagents", () => {
       .mockResolvedValueOnce({
         entries: [{ agent: makeAgent("late-archive", { updatedAt: "2026-12-16T02:00:00Z", archivedAt: "2026-12-16T02:00:00Z" }) }],
         pageInfo: { hasMore: false, nextCursor: null },
-      });
+      })
+      .mockResolvedValueOnce({ entries: [] });
 
     expect(await listChatSubagents({ agents: { list } } as never, "parent-1")).toEqual([]);
+  });
+
+  it("includes only visible detached agents reporting to this chat", async () => {
+    const detached = { labels: {}, metadata: marker("parent-1") };
+    const list = vi.fn(async ({ filter }) => ({
+      entries: filter.labels ? [] : [
+        { agent: makeAgent("detached", detached) },
+        { agent: makeAgent("other", { labels: {}, metadata: marker("parent-2") }) },
+        { agent: makeAgent("archived", { ...detached, archivedAt: "2026-12-16T02:00:00Z" }) },
+        { agent: makeAgent("helper", { ...detached, labels: { "paseo-bots.helper": "auto-rename" } }) },
+        { agent: makeAgent("internal", { ...detached, internal: true }) },
+        { agent: makeAgent("parent-1", detached) },
+      ],
+    }));
+
+    const result = await listChatSubagents({ agents: { list } } as never, "parent-1");
+    expect(result.map((agent) => agent.id)).toEqual(["detached"]);
+  });
+
+  it("includes agents in workspaces reporting to this chat without duplicating direct children", async () => {
+    const child = makeAgent("child", { workspaceId: "worktree" });
+    const list = vi.fn(async ({ filter }) => ({
+      entries: filter.labels ? [{ agent: child }] : [
+        { agent: child },
+        { agent: makeAgent("continuation", { labels: {}, workspaceId: "worktree" }) },
+        { agent: makeAgent("other", { labels: {}, workspaceId: "other-worktree" }) },
+      ],
+    }));
+    const workspaces = {
+      list: vi.fn().mockResolvedValue({
+        entries: [
+          { id: "worktree", metadata: marker("parent-1") },
+          { id: "other-worktree", metadata: marker("parent-2") },
+        ],
+      }),
+    };
+
+    const result = await listChatSubagents({ agents: { list }, workspaces } as never, "parent-1");
+    expect(result.map((agent) => agent.id)).toEqual(["child", "continuation"]);
   });
 
   it("sorts subagents by urgency rank and then latest updatedAt", () => {

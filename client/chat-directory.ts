@@ -1,5 +1,6 @@
 import { BOT_LABEL } from "../shared/bot";
 import { HELPER_LABEL, isBotWorkspace, isNotBotChat, PARENT_AGENT_LABEL, type BotWorkspaceIdentity } from "../shared/chat";
+import { reportTo } from "../shared/handoff";
 import type { PaseoAgent, PaseoApi } from "./paseo";
 import { isChatArchiving } from "./chat-archive";
 import { observeChatActivity } from "./chat-activity";
@@ -118,19 +119,37 @@ export function sortSubagents(agents: readonly PaseoAgent[]): PaseoAgent[] {
   });
 }
 
-/** Child subagents spawned by a bot chat, including background ones hidden from Paseo's lists. */
+async function reportingWorkspaceIds(api: PaseoApi, chatId: string, signal?: AbortSignal): Promise<Set<string>> {
+  const ids = new Set<string>();
+  if (signal?.aborted || typeof api.workspaces?.list !== "function") return ids;
+  try {
+    const { entries } = await api.workspaces.list({ filter: { includeBackground: true } });
+    for (const workspace of entries) {
+      if (reportTo(workspace.metadata)?.chatId === chatId) ids.add(workspace.id);
+    }
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") throw error;
+    // Agent markers still work when the host cannot list workspaces.
+  }
+  return ids;
+}
+
+/** Direct children and project agents that still report to the chat after detaching. */
 export async function listChatSubagents(
   api: PaseoApi,
   parentAgentId: string,
   signal?: AbortSignal,
 ): Promise<PaseoAgent[]> {
   const agents = new Map<string, PaseoAgent>();
-  await collectAgentPages(
-    api,
-    { labels: { [PARENT_AGENT_LABEL]: parentAgentId }, includeBackground: true },
-    signal,
-    agents,
-    (agent) => agent.id !== parentAgentId && !agent.internal && !agent.labels?.[HELPER_LABEL],
-  );
+  const isVisible = (agent: PaseoAgent) => agent.id !== parentAgentId && !agent.internal && !agent.labels?.[HELPER_LABEL];
+  const [, workspaceIds] = await Promise.all([
+    collectAgentPages(api, { labels: { [PARENT_AGENT_LABEL]: parentAgentId }, includeBackground: true }, signal, agents, isVisible),
+    reportingWorkspaceIds(api, parentAgentId, signal),
+  ]);
+  await collectAgentPages(api, { includeBackground: true }, signal, agents, (agent) => {
+    if (!isVisible(agent)) return false;
+    return reportTo(agent.metadata)?.chatId === parentAgentId ||
+      (agent.workspaceId != null && workspaceIds.has(agent.workspaceId));
+  });
   return sortSubagents([...agents.values()].filter((agent) => !agent.archivedAt));
 }
