@@ -25,6 +25,7 @@ export interface SubagentsTrackProps {
   chatId: string | null;
   subagents: readonly PaseoAgent[];
   compact: boolean;
+  onOpenSubagent?(agentId: string): void;
   onOpenAgentInPaseo?(agentId: string): void;
 }
 
@@ -32,7 +33,7 @@ export interface SubagentsTrackProps {
  * Collapsible subagents summary bar rendered above the composer when the active
  * bot chat has delegated child agents (including background ones hidden elsewhere).
  */
-export function SubagentsTrack({ colors, host, chatId, subagents, compact, onOpenAgentInPaseo }: SubagentsTrackProps) {
+export function SubagentsTrack({ colors, host, chatId, subagents, compact, onOpenSubagent, onOpenAgentInPaseo }: SubagentsTrackProps) {
   const t = useStrings(chatStrings);
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -57,6 +58,7 @@ export function SubagentsTrack({ colors, host, chatId, subagents, compact, onOpe
   if (subagents.length === 0) return null;
 
   const hasStoppable = !!host.api && subagents.some(canStopSubagent);
+  const openAgent = onOpenSubagent ?? onOpenAgentInPaseo;
 
   const totalLabel = summary.total === 1 ? t("subagents.one") : t("subagents.many", { count: summary.total });
   const summaryText =
@@ -124,7 +126,8 @@ export function SubagentsTrack({ colors, host, chatId, subagents, compact, onOpe
                   canStop={!!host.api && canStopSubagent(agent)}
                   reserveStopSlot={hasStoppable}
                   stopping={stoppingIds.has(agent.id)}
-                  onOpen={onOpenAgentInPaseo ? () => onOpenAgentInPaseo(agent.id) : undefined}
+                  onOpen={openAgent ? () => openAgent(agent.id) : undefined}
+                  opensInPaseo={!onOpenSubagent}
                   onStop={() => void handleStop(agent.id)}
                 />
               ))}
@@ -218,10 +221,11 @@ interface SubagentRowProps {
   reserveStopSlot: boolean;
   stopping: boolean;
   onOpen?(): void;
+  opensInPaseo: boolean;
   onStop(): void;
 }
 
-function SubagentRow({ colors, tokens, agent, compact, divided, canStop, reserveStopSlot, stopping, onOpen, onStop }: SubagentRowProps) {
+function SubagentRow({ colors, tokens, agent, compact, divided, canStop, reserveStopSlot, stopping, onOpen, opensInPaseo, onStop }: SubagentRowProps) {
   const t = useStrings(chatStrings);
   const st = useStrings(surfaceStrings);
   const { hovered, hoverProps } = useHover();
@@ -247,7 +251,7 @@ function SubagentRow({ colors, tokens, agent, compact, divided, canStop, reserve
     >
       <Pressable
         accessibilityRole={onOpen ? "button" : undefined}
-        accessibilityLabel={onOpen ? t("subagents.openInPaseo", { title }) : title}
+        accessibilityLabel={onOpen ? t(opensInPaseo ? "subagents.openInPaseo" : "subagents.openInBots", { title }) : title}
         disabled={!onOpen}
         onPress={onOpen}
         {...(onOpen ? hoverProps : {})}
@@ -273,7 +277,7 @@ function SubagentRow({ colors, tokens, agent, compact, divided, canStop, reserve
           </Text>
         </View>
         {onOpen ? (
-          <Icon name="ArrowUpRight" size={14} color={hovered ? colors.foreground : colors.foregroundMuted} />
+          <Icon name={opensInPaseo ? "ArrowUpRight" : "ChevronRight"} size={14} color={hovered ? colors.foreground : colors.foregroundMuted} />
         ) : null}
       </Pressable>
       {canStop ? (

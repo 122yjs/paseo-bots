@@ -1,7 +1,10 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_BOT_LIST_UI, type Bot } from "../shared/bot";
 import { DeviceStore } from "../client/device-store";
+import { CUSTOM_CHAT_TEST_ID, NATIVE_CHAT_TEST_ID } from "../client/file-link-click";
+import { makeBot as makeTestBot } from "./helpers";
 
 const mockState = vi.hoisted(() => ({
   platformOS: "web" as "web" | "android",
@@ -11,13 +14,40 @@ const mockState = vi.hoisted(() => ({
   openLibrary: vi.fn(),
 }));
 
-vi.mock("@getpaseo/plugin/client/ui", () => ({
-  Icon: "Icon",
-  ScrollView: "ScrollView",
-}));
+const keyboardHeight = 240;
+const surfaceHost = { id: "local", label: "Local" };
+const surfaceBot = makeTestBot({ cwd: "/bots/inbox" });
+const child = { id: "sub-1", title: "[Inbox] Worker", status: "idle", pendingPermissions: [] };
+const settings = { status: "ready", values: { bots: [surfaceBot], history: [] } };
+const device = new DeviceStore();
+
+vi.mock("@getpaseo/plugin/client", () => ({ useRpc: () => vi.fn() }));
+vi.mock("@getpaseo/plugin/client/ui", async () => {
+  const React = await import("react");
+  return {
+    AgentChat: (props: object) => React.createElement("AgentChat", props),
+    ExternalLink: "ExternalLink",
+    Icon: "Icon",
+    ScrollView: "ScrollView",
+    useToast: () => ({ error: vi.fn(), show: vi.fn() }),
+  };
+});
 vi.mock("../client/Avatar", () => ({
   Avatar: "Avatar",
+  AvatarTheme: ({ children }: { children: React.ReactNode }) => children,
+  PixelSprite: "PixelSprite",
+  TeamLogo: "TeamLogo",
 }));
+vi.mock("../client/panel/BotPanel", () => ({
+  BotPanel: "BotPanel",
+  botSectionTitle: () => null,
+}));
+vi.mock("../client/chat/Composer", () => ({ Composer: "Composer" }));
+vi.mock("../client/chat/Stream", () => ({ ChatStream: "ChatStream" }));
+vi.mock("../client/chat/Bookmarks", () => ({
+  useMessageBookmarks: () => ({ ready: false }),
+}));
+vi.mock("../client/chat/composer/storage", () => ({ useDeviceStorage: () => device }));
 vi.mock("../client/data", () => ({
   useBotHost: () => ({ key: "local", label: "Local", online: true, isLocal: true, api: {} }),
   useBotChats: (_host: unknown, bot: string | { id: string }) => {
@@ -28,8 +58,29 @@ vi.mock("../client/data", () => ({
       isLoading: false,
     };
   },
+  useHostResolver: () => () => ({ key: "local", label: "Local", online: true, isLocal: true, api: null }),
+  useProviders: () => ({ data: [] }),
+  useAgentProfiles: () => ({ data: [] }),
+  useChatInvalidation: () => {},
+  useChatSubagents: (_host: unknown, chatId: string) => ({ data: chatId === "chat-1" ? [child] : [] }),
 }));
-vi.mock("../client/navigation", () => ({
+vi.mock("../client/keyboard", () => ({
+  homeIndicatorInset: () => 0,
+  useKeyboardHeight: () => ({ height: keyboardHeight, open: true }),
+}));
+vi.mock("../client/useChat", () => ({
+  fullTimeline: vi.fn(),
+  useChat: () => ({ agent: null, entries: [], loading: true, error: null }),
+}));
+vi.mock("../client/useChatSeen", () => ({ useChatSeen: () => {} }));
+vi.mock("../client/useBotSettings", () => ({
+  useBotSettings: () => ({ settings, latest: { current: settings }, commit: async () => true }),
+}));
+vi.mock("../client/useSurfaceVisibility", () => ({
+  useSurfaceVisibility: () => ({ visible: true, isVisible: () => true, ref: () => {} }),
+}));
+vi.mock("../client/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../client/navigation")>()),
   useOpenLibrary: () => mockState.openLibrary,
 }));
 vi.mock("../client/panel/controls", () => ({
@@ -38,18 +89,21 @@ vi.mock("../client/panel/controls", () => ({
 vi.mock("../client/Splash", () => ({
   Splash: "Splash",
 }));
-vi.mock("@tanstack/react-query", () => ({
+vi.mock("@tanstack/react-query", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-query")>()),
   useIsFetching: () => 0,
   useQueries: ({ queries }: { queries: { queryKey: string[] }[] }) =>
     queries.map(({ queryKey }) => ({ data: mockState.chatsByBot[queryKey[3]!] ?? [] })),
 }));
-vi.mock("../client/web", () => ({
+vi.mock("../client/web", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../client/web")>()),
   ensureStyle: vi.fn(),
   listenForSidebarBotReorder: () => () => {},
   listenForSidebarChatReorder: () => () => {},
   trackSidebarPosition: () => ({ capture: () => {}, dispose: () => {} }),
 }));
-vi.mock("../client/ui/Menu", () => ({
+vi.mock("../client/ui/Menu", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../client/ui/Menu")>()),
   useMenu: () => ({ provided: true, open: mockState.menuOpen, close: vi.fn() }),
   measureAnchor: async () => ({ x: 0, y: 100, width: 44, height: 44 }),
   contextMenuProps: () => ({}),
@@ -60,6 +114,7 @@ vi.mock("react-native", async () => {
     React.createElement("Pressable", { ...rest, style: typeof style === "function" ? style({ pressed: false }) : style }, typeof children === "function" ? children({ pressed: false }) : (children as React.ReactNode));
   return {
     Alert: { alert: vi.fn() },
+    AppState: { currentState: "active", addEventListener: () => ({ remove: () => {} }) },
     Animated: {
       Value: class {
         constructor(public v: number) {}
@@ -86,6 +141,7 @@ vi.mock("react-native", async () => {
 
 import { BotRail } from "../client/BotRail";
 import { BotSidebar } from "../client/BotSidebar";
+import { BotsSurface } from "../client/BotsSurface";
 import { ResizeHandle } from "../client/ui/Columns";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -468,5 +524,90 @@ describe("sidebar collapse persistence in DeviceStore", () => {
     await store.writeItem(key, "false");
     expect(store.readItemSync(key)).toBe("false");
     expect(save).toHaveBeenCalled();
+  });
+});
+
+describe("Bots surface with an embedded subagent", () => {
+  it("keeps the sidebar and settings beside the child chat and can return or open it in Paseo", async () => {
+    device.update({
+      status: "ready",
+      revision: "r1",
+      values: { items: {} },
+      save: async () => true,
+      reload: async () => {},
+    });
+    const queries = new QueryClient();
+    const openAgent = vi.fn();
+    let root!: ReactTestRenderer;
+    await act(async () => {
+      root = create(
+        <QueryClientProvider client={queries}>
+          <BotsSurface
+            theme={{ colors }}
+            host={surfaceHost}
+            layout={{ compact: false, platform: "web" }}
+            params={{ botId: surfaceBot.id, chatId: "chat-1", panel: "open" }}
+            navigation={{ openAgent, openWorkspace: vi.fn() }}
+          />
+        </QueryClientProvider>,
+      );
+    });
+
+    try {
+      const view = () => root.root;
+      await act(async () => view().findByType("View" as never).props.onLayout({ nativeEvent: { layout: { width: 1400 } } }));
+      const sidebar = () => view().findByProps({ testID: "bots-sidebar-column" });
+      const surface = () => sidebar().parent!.parent!;
+      const settingsColumn = () => view().findByType("BotPanel" as never).parent!;
+      const button = (label: string) => view().findAllByType("Pressable" as never)
+        .find((item) => item.props.accessibilityLabel === label)!;
+      const openChild = async () => {
+        await act(async () => button("1 subagent · Show subagents").props.onPress());
+        await act(async () => button("Open Worker in Bots").props.onPress());
+      };
+      const bar = () => view().findByProps({ testID: "bots-subagent-bar" });
+      const pressBar = (label: string) => act(async () => {
+        const text = bar().findAllByType("Text" as never).find((item) => item.props.children === label)!;
+        text.parent!.props.onPress();
+      });
+
+      expect(surface().props.style.paddingBottom).toBe(keyboardHeight);
+      await openChild();
+
+      expect(openAgent).not.toHaveBeenCalled();
+      expect(view().findByType("AgentChat" as never).props).toMatchObject({
+        testID: NATIVE_CHAT_TEST_ID,
+        agentId: child.id,
+        hostId: surfaceHost.id,
+      });
+      expect(surface().props.style.paddingBottom).toBe(0);
+      expect(sidebar().props.style.paddingBottom).toBe(keyboardHeight);
+      expect(settingsColumn().props.style.paddingBottom).toBe(keyboardHeight);
+
+      // v0.9.0 collapses the sidebar to the mini rail; the child chat stays open either way.
+      await act(async () => button("Hide bots sidebar").props.onPress());
+      expect(view().findAllByType(BotRail)).toHaveLength(1);
+      expect(view().findByType("AgentChat" as never).props.agentId).toBe(child.id);
+      await act(async () => button("Show bots sidebar").props.onPress());
+      expect(view().findAllByType(BotRail)).toHaveLength(0);
+      expect(view().findByType("AgentChat" as never).props.agentId).toBe(child.id);
+
+      await pressBar("Open in Paseo");
+      expect(openAgent).toHaveBeenCalledWith({ agentId: child.id, serverId: surfaceHost.id });
+      await pressBar("Back to chat");
+      expect(view().findByType("Composer" as never).props.agentId).toBe("chat-1");
+      expect(surface().props.style.paddingBottom).toBe(keyboardHeight);
+
+      await openChild();
+      const selectChat = (chatId: string) => act(async () => view().findByType(BotSidebar).props.onSelect({ botId: surfaceBot.id, chatId }));
+      await selectChat("chat-2");
+      expect(view().findByType("Composer" as never).props.agentId).toBe("chat-2");
+      await selectChat("chat-1");
+      expect(view().findAllByType("AgentChat" as never)).toHaveLength(0);
+      expect(view().findByProps({ testID: CUSTOM_CHAT_TEST_ID })).toBeDefined();
+    } finally {
+      await act(async () => root.unmount());
+      queries.clear();
+    }
   });
 });

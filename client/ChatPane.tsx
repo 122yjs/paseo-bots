@@ -92,6 +92,9 @@ export interface ChatPaneProps {
   nativeChat?: boolean;
   /** Exits the temporary embedded Paseo view opened for mobile attachments. */
   onExitTemporaryNative?(): void;
+  embeddedSubagentId?: string | null;
+  onOpenSubagent?(agentId: string): void;
+  onBackFromSubagent?(): void;
   onClientCommand?(kind: ClientSlashCommandKind): void | Promise<void>;
   /** Shows another chat of this bot (a routine run's own chat). */
   onOpenChat(chatId: string): void;
@@ -116,14 +119,16 @@ export interface OutgoingMessage {
   attachments: ReturnType<typeof toWire>["attachments"];
 }
 
-export function ChatPane({ colors, theme, playAudio, bot, host, chat, chatId, active = true, streamMounted = active, onActivity, panelOpen, layout, keyboardOpen, typeVersion, hostHeader = false, onBack, onBotMenu, onTogglePanel, onStart, onAttachNative, providerEntry, providers, profiles, providerControls, onRefreshProviders, onSaveProfile, onDeleteProfile, onSetOptions, draftOverride, onDraftOverride, onConfigureChat, supportsProviderSwitching, stagedSwitch, onStageSwitch, onSwitchProvider, forkId, onFork, nativeChat, onExitTemporaryNative, onClientCommand, onOpenChat, onOpenBotChat, onOpenInPaseo, drift, onNewChat, onOpenAgentInPaseo }: ChatPaneProps) {
+export function ChatPane({ colors, theme, playAudio, bot, host, chat, chatId, active = true, streamMounted = active, onActivity, panelOpen, layout, keyboardOpen, typeVersion, hostHeader = false, onBack, onBotMenu, onTogglePanel, onStart, onAttachNative, providerEntry, providers, profiles, providerControls, onRefreshProviders, onSaveProfile, onDeleteProfile, onSetOptions, draftOverride, onDraftOverride, onConfigureChat, supportsProviderSwitching, stagedSwitch, onStageSwitch, onSwitchProvider, forkId, onFork, nativeChat, onExitTemporaryNative, embeddedSubagentId, onOpenSubagent, onBackFromSubagent, onClientCommand, onOpenChat, onOpenBotChat, onOpenInPaseo, drift, onNewChat, onOpenAgentInPaseo }: ChatPaneProps) {
   const t = useStrings(surfaceStrings);
   const subagents = useChatSubagents(host, chatId, active);
   const running = chat.agent?.status === "running" || chat.agent?.status === "initializing";
   const empty = chat.entries.length === 0 && !chat.loading && !chat.error && (chat.agent?.pendingPermissions.length ?? 0) === 0;
   const title = chatId ? displayTitle(chat.agent?.title) : t("chat.newChat");
   const useNative = nativeChat && !!chatId;
-  const canFind = !useNative && chatId !== null && !empty;
+  const activeAgentId = embeddedSubagentId ?? (useNative ? chatId : null);
+  const displayedSubagent = embeddedSubagentId ? subagents.data?.find((agent) => agent.id === embeddedSubagentId) : undefined;
+  const canFind = !activeAgentId && chatId !== null && !empty;
   const toast = useToast();
   const saved = useMessageBookmarks(bot.id, host.key, chatId);
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
@@ -168,11 +173,19 @@ export function ChatPane({ colors, theme, playAudio, bot, host, chat, chatId, ac
         onMenu={onBotMenu}
         onTogglePanel={onTogglePanel}
         onFind={canFind ? () => setFindOpen((open) => !open) : undefined}
-        onBookmarks={useNative ? undefined : () => setBookmarksOpen(true)}
+        onBookmarks={activeAgentId ? undefined : () => setBookmarksOpen(true)}
       />
-      {useNative ? (
+      {activeAgentId ? (
         <>
-          {onExitTemporaryNative ? (
+          {embeddedSubagentId && onBackFromSubagent ? (
+            <SubagentBar
+              colors={colors}
+              compact={layout.compact}
+              title={displayedSubagent ? displayTitle(displayedSubagent.title) : t("chat.subagent")}
+              onBack={onBackFromSubagent}
+              onOpenInPaseo={onOpenAgentInPaseo ? () => onOpenAgentInPaseo(embeddedSubagentId) : undefined}
+            />
+          ) : onExitTemporaryNative ? (
             <View
               testID="bots-temporary-native-bar"
               style={{
@@ -212,7 +225,7 @@ export function ChatPane({ colors, theme, playAudio, bot, host, chat, chatId, ac
               </Pressable>
             </View>
           ) : null}
-          <AgentChat testID={NATIVE_CHAT_TEST_ID} key={chatId} agentId={chatId} hostId={host.key} />
+          <AgentChat testID={NATIVE_CHAT_TEST_ID} key={activeAgentId} agentId={activeAgentId} hostId={host.key} />
         </>
       ) : (
       <View testID={CUSTOM_CHAT_TEST_ID} style={{ flex: 1, minHeight: 0 }}>
@@ -245,6 +258,7 @@ export function ChatPane({ colors, theme, playAudio, bot, host, chat, chatId, ac
           chatId={chatId}
           subagents={subagents.data ?? []}
           compact={layout.compact}
+          onOpenSubagent={onOpenSubagent}
           onOpenAgentInPaseo={onOpenAgentInPaseo}
         />
       ) : null}
@@ -289,6 +303,40 @@ export function ChatPane({ colors, theme, playAudio, bot, host, chat, chatId, ac
       </View>
       )}
       {bookmarksOpen ? <BookmarksSheet colors={colors} botName={bot.name} bookmarks={saved.bookmarks} onOpen={openBookmark} onRemove={(bookmark) => void saved.change(bookmark, false)} onClose={() => setBookmarksOpen(false)} /> : null}
+    </View>
+  );
+}
+
+function SubagentBar({ colors, compact, title, onBack, onOpenInPaseo }: {
+  colors: Colors;
+  compact: boolean;
+  title: string;
+  onBack(): void;
+  onOpenInPaseo?(): void;
+}) {
+  const t = useStrings(surfaceStrings);
+  const buttonStyle = ({ pressed }: { pressed: boolean }) => ({
+    flexShrink: 0,
+    minHeight: compact ? 44 : 30,
+    justifyContent: "center" as const,
+    paddingHorizontal: 6,
+    borderRadius: 6,
+    backgroundColor: pressed ? colors.surface2 : "transparent",
+  });
+  const textStyle = { color: colors.foreground, fontSize: ui(12), fontWeight: "500" as const };
+  return (
+    <View testID="bots-subagent-bar" style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 6, borderBottomWidth: 1, borderBottomColor: colors.border }}>
+      <Pressable accessibilityRole="button" onPress={onBack} style={buttonStyle}>
+        <Text style={textStyle}>{t("chat.backToChat")}</Text>
+      </Pressable>
+      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: ui(12) }}>
+        {title}
+      </Text>
+      {onOpenInPaseo ? (
+        <Pressable accessibilityRole="button" onPress={onOpenInPaseo} style={buttonStyle}>
+          <Text style={textStyle}>{t("menus.openInPaseo")}</Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }

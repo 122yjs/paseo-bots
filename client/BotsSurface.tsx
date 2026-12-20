@@ -191,13 +191,17 @@ function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = 
   const canEmbed = selectedHost.online && typeof AgentChat === "function";
   const chatKey = selectedBot && selection?.chatId ? chatSelectionKey(selectedHost.key, selection) : null;
   const [temporaryNativeChat, setTemporaryNativeChat] = useState<string | null>(null);
+  const [subagent, setSubagent] = useState<{ chatKey: string; agentId: string } | null>(null);
   const isTemporaryNative = chatKey !== null && (temporaryNativeChat === chatKey || pendingNativeChat === chatKey);
+  const activeSubagentId = chatKey !== null && !nativeChat && !isTemporaryNative && subagent?.chatKey === chatKey ? subagent.agentId : null;
   useEffect(() => {
     if (pendingNativeChat === chatKey) pendingNativeChat = null;
     setTemporaryNativeChat(isTemporaryNative && !nativeChat ? chatKey : null);
+    setSubagent((current) => (!nativeChat && !isTemporaryNative && current?.chatKey === chatKey ? current : null));
   }, [chatKey, nativeChat, isTemporaryNative]);
   const effectiveNativeChat = nativeChat || isTemporaryNative;
-  const useNative = effectiveNativeChat && canEmbed && surfaceVisibility.visible && !!chatKey;
+  const useNative = (effectiveNativeChat || !!activeSubagentId) && canEmbed && surfaceVisibility.visible && !!chatKey;
+  const embeddedSubagentId = activeSubagentId && canEmbed && surfaceVisibility.visible ? activeSubagentId : null;
   // List state (collapsed groups, pins, order, display options) applies at once and saves behind.
   const [uiOverride, setUiOverride] = useState<BotListUi | null>(null);
   const [botOrderOverride, setBotOrderOverride] = useState<{ scope: string | null; ids: string[] } | null>(null);
@@ -449,7 +453,10 @@ function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = 
     showInList(next.botId);
     if (routed) {
       // Paseo may retain the previous screen in its back stack.
-      if (next.chatId !== selection?.chatId || next.botId !== selection?.botId) setTemporaryNativeChat(null);
+      if (next.chatId !== selection?.chatId || next.botId !== selection?.botId) {
+        setTemporaryNativeChat(null);
+        setSubagent(null);
+      }
       void flush();
       openScreen!(chatScreen(next, layout.compact ? chatHeaderTitle(next) : bot?.name || t("common.chat"), layout.compact ? undefined : nextPanel));
       return;
@@ -954,7 +961,10 @@ function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = 
       onTogglePanel={() => routed ? openPanel(selectedBot, null) : setPanel({ open: !panel.open, section: panel.section })}
       onStarted={onStarted}
       openNativeChat={canEmbed ? openNativeChat : undefined}
-      onExitTemporaryNative={useNative && !nativeChat ? () => { pendingNativeChat = null; setTemporaryNativeChat(null); } : undefined}
+      onExitTemporaryNative={useNative && !nativeChat && !embeddedSubagentId ? () => { pendingNativeChat = null; setTemporaryNativeChat(null); } : undefined}
+      embeddedSubagentId={embeddedSubagentId}
+      onOpenSubagent={canEmbed && chatKey ? (agentId) => setSubagent({ chatKey, agentId }) : undefined}
+      onBackFromSubagent={embeddedSubagentId ? () => setSubagent(null) : undefined}
       onArchiveChat={(botHost, chatId, kind) => archiveChat(selectedBot, botHost, chatId, kind, selectionKey)}
       onOpenChat={(chatId) => select({ botId: selectedBot.id, chatId })}
       onOpenBotChat={(botId, chatId) => select({ botId, chatId })}
@@ -1317,6 +1327,9 @@ interface SelectedChatProps {
   useNative: boolean;
   openNativeChat?(chatId: string): void;
   onExitTemporaryNative?(): void;
+  embeddedSubagentId?: string | null;
+  onOpenSubagent?(agentId: string): void;
+  onBackFromSubagent?(): void;
   /** Opens a new chat draft for this bot. */
   onNewChat(forkId?: string): void;
   /** Paseo's navigation to an agent's own chat view; unset where the app can't navigate. */
@@ -1324,7 +1337,7 @@ interface SelectedChatProps {
   fileContextRef: MutableRefObject<ActiveChatFileContext | null>;
 }
 
-function SelectedChat({ visible, active, streamMounted, colors, theme, bot, library, selection, selectionIdentity, host, panelOpen, hostHeader, layout, keyboardOpen, typeVersion, onBack, onBotMenu, onTogglePanel, onStarted, onArchiveChat, onOpenChat, onOpenBotChat, onNewChat, useNative, openNativeChat, onExitTemporaryNative, openAgent, fileContextRef }: SelectedChatProps) {
+function SelectedChat({ visible, active, streamMounted, colors, theme, bot, library, selection, selectionIdentity, host, panelOpen, hostHeader, layout, keyboardOpen, typeVersion, onBack, onBotMenu, onTogglePanel, onStarted, onArchiveChat, onOpenChat, onOpenBotChat, onNewChat, useNative, openNativeChat, onExitTemporaryNative, embeddedSubagentId, onOpenSubagent, onBackFromSubagent, openAgent, fileContextRef }: SelectedChatProps) {
   const chat = useChat(host.api, selection.chatId, host.isLocal, active);
   const chatId = selection.chatId;
   const openAgentInPaseo = useMemo(
@@ -1335,7 +1348,7 @@ function SelectedChat({ visible, active, streamMounted, colors, theme, bot, libr
     () => (openAgentInPaseo && chatId ? () => openAgentInPaseo(chatId) : undefined),
     [openAgentInPaseo, chatId],
   );
-  const reportActivity = useChatSeen(selection.chatId, host.isLocal, visible, chat.agent?.requiresAttention === true, !chat.loading && !!chat.agent);
+  const reportActivity = useChatSeen(selection.chatId, host.isLocal, visible && !embeddedSubagentId, chat.agent?.requiresAttention === true, !chat.loading && !!chat.agent);
   const ensureHome = useRpc(ensureBotHomeRpc);
   const compose = useRpc(systemPromptRpc);
   const mountServers = useRpc(mountRpc);
@@ -1696,6 +1709,9 @@ function SelectedChat({ visible, active, streamMounted, colors, theme, bot, libr
       drift={drift}
       nativeChat={useNative}
       onExitTemporaryNative={onExitTemporaryNative}
+      embeddedSubagentId={embeddedSubagentId}
+      onOpenSubagent={onOpenSubagent}
+      onBackFromSubagent={onBackFromSubagent}
       forkId={selection.forkId}
       onFork={chatId && host.api ? async (row) => {
         try {

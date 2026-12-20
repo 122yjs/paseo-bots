@@ -138,6 +138,7 @@ describe("SubagentsTrack", () => {
     expect(textContent(root!.root)).toContain("Done · gpt-5.4");
 
     const openSecond = root!.root.find((node) => node.props.accessibilityLabel === "Open Fetch schema stats in Paseo");
+    expect(openSecond.findByType("Icon" as never).props.name).toBe("ArrowUpRight");
     await act(async () => {
       openSecond.props.onPress();
     });
@@ -152,6 +153,31 @@ describe("SubagentsTrack", () => {
     expect(onOpenAgentInPaseo).toHaveBeenCalledTimes(1);
     expect(mocked.invalidateQueries).toHaveBeenCalledWith({ queryKey: ["paseo-bots", "subagents", "local", "chat-1"] });
     expect(mocked.invalidateQueries).toHaveBeenCalledWith({ queryKey: ["paseo-bots", "chats"] });
+  });
+
+  it("opens a child in Bots when both destinations are available", async () => {
+    const onOpenSubagent = vi.fn();
+    const onOpenAgentInPaseo = vi.fn();
+    await act(async () => {
+      root = create(
+        <SubagentsTrack
+          colors={colors}
+          host={host}
+          chatId="chat-1"
+          subagents={[makeChild("sub-1", { title: "Worker" })]}
+          compact={false}
+          onOpenSubagent={onOpenSubagent}
+          onOpenAgentInPaseo={onOpenAgentInPaseo}
+        />,
+      );
+    });
+    await act(async () => root!.root.findByType("Pressable" as never).props.onPress());
+
+    const open = root!.root.find((node) => node.props.accessibilityLabel === "Open Worker in Bots");
+    expect(open.findByType("Icon" as never).props.name).toBe("ChevronRight");
+    await act(async () => open.props.onPress());
+    expect(onOpenSubagent).toHaveBeenCalledWith("sub-1");
+    expect(onOpenAgentInPaseo).not.toHaveBeenCalled();
   });
 
   it("collapses again when chatId changes", async () => {
