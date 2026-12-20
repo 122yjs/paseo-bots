@@ -416,7 +416,7 @@ export const surfaceStrings = defineStrings({
         temporaryNativeHint: "用于添加附件的 Paseo 聊天",
         backToBotsChat: "返回 Bots 聊天",
         backToChat: "返回原聊天",
-        subagent: "子代理",
+        subagent: "子智能体",
         botActions: "机器人操作",
         find: "在聊天中查找",
         saved: "已保存的消息",

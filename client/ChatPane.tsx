@@ -317,23 +317,25 @@ function SubagentBar({ colors, compact, title, onBack, onOpenInPaseo }: {
   const t = useStrings(surfaceStrings);
   const buttonStyle = ({ pressed }: { pressed: boolean }) => ({
     flexShrink: 0,
-    minHeight: compact ? 44 : 30,
+    minHeight: compact ? 32 : 26,
     justifyContent: "center" as const,
-    paddingHorizontal: 6,
-    borderRadius: 6,
-    backgroundColor: pressed ? colors.surface2 : "transparent",
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: pressed ? colors.surface2 : colors.surface0,
   });
   const textStyle = { color: colors.foreground, fontSize: ui(12), fontWeight: "500" as const };
   return (
-    <View testID="bots-subagent-bar" style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 6, borderBottomWidth: 1, borderBottomColor: colors.border }}>
-      <Pressable accessibilityRole="button" onPress={onBack} style={buttonStyle}>
+    <View testID="bots-subagent-bar" style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 10, paddingVertical: compact ? 6 : 4, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
+      <Pressable accessibilityRole="button" accessibilityLabel={t("chat.backToChat")} hitSlop={6} onPress={onBack} style={buttonStyle}>
         <Text style={textStyle}>{t("chat.backToChat")}</Text>
       </Pressable>
       <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: ui(12) }}>
         {title}
       </Text>
       {onOpenInPaseo ? (
-        <Pressable accessibilityRole="button" onPress={onOpenInPaseo} style={buttonStyle}>
+        <Pressable accessibilityRole="button" accessibilityLabel={t("menus.openInPaseo")} hitSlop={6} onPress={onOpenInPaseo} style={buttonStyle}>
           <Text style={textStyle}>{t("menus.openInPaseo")}</Text>
         </Pressable>
       ) : null}
