@@ -8,6 +8,7 @@ interface DraftTarget {
   isActive(): boolean;
   read(): DraftContent;
   apply(draft: DraftContent, focus: boolean): void;
+  focus?(): void;
 }
 
 // Expo may retain hidden routes. Only copies of this installation's exact draft
@@ -30,6 +31,10 @@ function activeTarget(store: DraftMutationStore, key: string): DraftTarget | und
   // Prefer the most recently mounted visible composer if a route transition
   // briefly leaves both copies laid out.
   return [...targets.get(store)?.get(key) ?? []].reverse().find((target) => target.isActive());
+}
+
+export function focusDraftInput(store: DraftMutationStore, key: string): void {
+  activeTarget(store, key)?.focus?.();
 }
 
 /** Merge late async work into current typing without returning focus to an old tab. */

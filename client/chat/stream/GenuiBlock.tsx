@@ -10,7 +10,12 @@ import { chatStrings, chatText } from "../../i18n/chat";
 
 type GenuiRow = Extract<StreamRow, { kind: "genui" }>;
 
-export interface GenuiBlockProps {
+export interface GenuiDraft {
+  onDraft: (text: string) => void | Promise<void>;
+  onFocusInput?: () => void | Promise<void>;
+}
+
+export interface GenuiBlockProps extends Partial<GenuiDraft> {
   row: GenuiRow;
   theme: PluginTheme;
   compact: boolean;
@@ -43,7 +48,7 @@ export function GenuiBlock(props: GenuiBlockProps) {
   );
 }
 
-function GenuiBlockContent({ row, theme, compact, platform, agentId, send, playAudio }: GenuiBlockProps) {
+function GenuiBlockContent({ row, theme, compact, platform, agentId, send, playAudio, ...draft }: GenuiBlockProps) {
   const t = useStrings(chatStrings);
   if (agentId === null) {
     // SpecBlockView needs a real agent id for its scope and send; outside an open chat there is nothing to send to.
@@ -58,8 +63,10 @@ function GenuiBlockContent({ row, theme, compact, platform, agentId, send, playA
   }
   // The same state key scheme as genui's own TimelineBlockItem.
   const stateKey = `paseo.genui:${agentId}:${row.messageId ?? row.timestamp}:${row.fenceIndex}`;
+  // 0.3.3 ignores the extra draft props. Newer renderers can use them directly.
   return (
     <SpecBlockView
+      {...draft}
       code={row.code}
       complete={row.complete}
       stateKey={stateKey}

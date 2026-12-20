@@ -86,6 +86,7 @@ export interface ChatStreamProps {
   findOpen?: boolean;
   onCloseFind?(): void;
   onUseDraft?(text: string): void;
+  genuiDraft?: RowContext["genuiDraft"];
   onFork?(row: import("./stream/fork").ForkRow): void;
   onQuote?(row: Extract<StreamRow, { kind: "user" | "assistant" }>): void;
   onBookmark?(row: Extract<StreamRow, { kind: "user" | "assistant" }>, saved: boolean): void;
@@ -101,7 +102,7 @@ function isTurnRunning(chat: ChatState): boolean {
   return chat.agent?.status === "running" || chat.agent?.status === "initializing";
 }
 
-export function ChatStream({ colors, theme, chat, api, agentId, compact, platform, keyboardOpen, typeVersion, playAudio, onOpenChat, onOpenBotChat, onOpenInPaseo, botId, voice, findOpen = false, onCloseFind, onUseDraft, onQuote, onFork, onBookmark, bookmarkedRows, revealBookmark, onRevealComplete, stepsLevel = DEFAULT_AGENT_STEPS_LEVEL }: ChatStreamProps) {
+export function ChatStream({ colors, theme, chat, api, agentId, compact, platform, keyboardOpen, typeVersion, playAudio, onOpenChat, onOpenBotChat, onOpenInPaseo, botId, voice, findOpen = false, onCloseFind, onUseDraft, genuiDraft, onQuote, onFork, onBookmark, bookmarkedRows, revealBookmark, onRevealComplete, stepsLevel = DEFAULT_AGENT_STEPS_LEVEL }: ChatStreamProps) {
   const t = useStrings(chatStrings);
   const toast = useToast();
   const sendBehavior = useSendBehavior();
@@ -110,6 +111,7 @@ export function ChatStream({ colors, theme, chat, api, agentId, compact, platfor
     onOpenBotChat,
     onOpenInPaseo,
     onUseDraft,
+    genuiDraft,
     onQuote,
     onFork,
     onBookmark,
@@ -121,6 +123,7 @@ export function ChatStream({ colors, theme, chat, api, agentId, compact, platfor
     onOpenBotChat,
     onOpenInPaseo,
     onUseDraft,
+    genuiDraft,
     onQuote,
     onFork,
     onBookmark,
@@ -131,6 +134,7 @@ export function ChatStream({ colors, theme, chat, api, agentId, compact, platfor
   const hasOpenBotChat = Boolean(onOpenBotChat);
   const hasOpenInPaseo = Boolean(onOpenInPaseo);
   const hasUseDraft = Boolean(onUseDraft);
+  const hasGenuiDraft = Boolean(genuiDraft);
   const hasQuote = Boolean(onQuote);
   const hasFork = Boolean(onFork);
   const hasBookmark = Boolean(onBookmark);
@@ -150,6 +154,13 @@ export function ChatStream({ colors, theme, chat, api, agentId, compact, platfor
   const stableUseDraft = useMemo<((text: string) => void) | undefined>(
     () => (hasUseDraft ? (text: string) => callbacksRef.current.onUseDraft?.(text) : undefined),
     [hasUseDraft],
+  );
+  const stableGenuiDraft = useMemo<RowContext["genuiDraft"]>(
+    () => (hasGenuiDraft ? {
+      onDraft: (text: string) => callbacksRef.current.genuiDraft?.onDraft(text),
+      onFocusInput: () => callbacksRef.current.genuiDraft?.onFocusInput?.(),
+    } : undefined),
+    [hasGenuiDraft],
   );
   const stableQuote = useMemo<((row: Extract<StreamRow, { kind: "user" | "assistant" }>) => void) | undefined>(
     () => (hasQuote ? (row: Extract<StreamRow, { kind: "user" | "assistant" }>) => callbacksRef.current.onQuote?.(row) : undefined),
@@ -475,12 +486,13 @@ export function ChatStream({ colors, theme, chat, api, agentId, compact, platfor
       playAudio: stablePlayAudio,
       highlightKey: findOpen ? found : bookmarkHighlight,
       useDraft: stableUseDraft,
+      genuiDraft: stableGenuiDraft,
       quoteMessage: stableQuote,
       forkMessage: stableFork,
       bookmarkMessage: stableBookmark,
       bookmarkedRows,
     }),
-    [colors, theme, platform, compact, cwd, agentId, botId, voice, findOpen, found, bookmarkedRows, bookmarkHighlight, stableOpenChat, stableOpenBotChat, stableOpenInPaseo, stableSendToAgent, stablePlayAudio, stableUseDraft, stableQuote, stableFork, stableBookmark],
+    [colors, theme, platform, compact, cwd, agentId, botId, voice, findOpen, found, bookmarkedRows, bookmarkHighlight, stableOpenChat, stableOpenBotChat, stableOpenInPaseo, stableSendToAgent, stablePlayAudio, stableUseDraft, stableGenuiDraft, stableQuote, stableFork, stableBookmark],
   );
 
   // A bot that reads its replies aloud reads each one as it finishes, while its chat is open.

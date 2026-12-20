@@ -21,6 +21,8 @@ import { decodeUtf8, domNode, focusWithRetries, listenForFileDrop, listenForImag
 import { content, ui } from "../typography";
 import type { ChatPaneProps, OutgoingMessage } from "../ChatPane";
 import type { AgentStepsLevel } from "./stream/model";
+import type { GenuiDraft } from "./stream/GenuiBlock";
+import { GenuiQueueBar } from "./composer/GenuiQueueBar";
 import { CommandMenu } from "./composer/CommandMenu";
 import { ContextMeter } from "./composer/ContextMeter";
 import { AgentControls } from "./composer/AgentControls";
@@ -104,6 +106,7 @@ interface ComposerProps {
   bot: Bot;
   host: BotHost;
   agentId: string | null;
+  genuiDraft?: GenuiDraft;
   running: boolean;
   layout: ChatPaneProps["layout"];
   keyboardOpen: boolean;
@@ -179,6 +182,7 @@ function ChatComposer({
   bot,
   host,
   agentId,
+  genuiDraft,
   running,
   layout,
   keyboardOpen,
@@ -336,6 +340,7 @@ function ChatComposer({
   useEffect(() => listenForDraftMutation(drafts, draftKey, {
     isActive: () => mounted.current && surfaceIsVisible(outerRef.current),
     read: () => latest.current,
+    focus: focusInput,
     apply: (next, focus) => {
       touched.current = true;
       latest.current = next;
@@ -878,6 +883,7 @@ function ChatComposer({
   return (
     <View ref={outerRef} collapsable={false} style={{ width: "100%", minHeight: 75, alignItems: "center", paddingHorizontal: 16, paddingBottom: padding.bottom + bottomInset, flexShrink: 1 }}>
       <View style={{ width: "100%", maxWidth: CONTENT_MAX_WIDTH, gap: 12, flexShrink: 1 }}>
+        {agentId && genuiDraft ? <GenuiQueueBar colors={colors} agentId={agentId} {...genuiDraft} /> : null}
         {queue.length > 0 ? (
           <View style={{ gap: 8 }}>
             {drain === "stopped" ? <Text style={{ color: colors.foregroundMuted, fontSize: ui(12) }}>{t("composer.queuePaused")}</Text> : null}

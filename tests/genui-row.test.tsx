@@ -1,5 +1,10 @@
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { queueOf, setQueued } from "paseo-plugin-genui/client/reply-queue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GenuiQueueBar } from "../client/chat/composer/GenuiQueueBar";
+import { focusDraftInput, listenForDraftMutation } from "../client/chat/composer/draft-mutations";
+import { ComposerDraftStore } from "../client/chat/composer/draft-store";
+import { insertDraftText } from "../client/chat/composer/drafts";
 import { RowContent, type RowContext } from "../client/chat/stream/rows";
 import type { StreamRow } from "../client/chat/stream/model";
 
@@ -16,7 +21,11 @@ vi.mock("paseo-plugin-genui/client/live-ui", () => ({
   SpecBlockView: (props: Record<string, unknown>) => { standins.spec.push(props); return "SpecBlockView"; },
   AppBlockView: (props: Record<string, unknown>) => { standins.app.push(props); return "AppBlockView"; },
 }));
-vi.mock("paseo-plugin-genui/client/web", () => ({ openWorkspaceFile: (path: string) => openWorkspaceFile(path) }));
+vi.mock("paseo-plugin-genui/client/web", () => ({
+  openWorkspaceFile: (path: string) => openWorkspaceFile(path),
+  readStorage: () => null,
+  writeStorage: () => {},
+}));
 // The bots server has no genui.load_data: every RPC the genui loaders issue rejects,
 // exactly what happens when the renderer runs inside this plugin's contribution.
 const rpc = vi.hoisted(() => ({ invoke: vi.fn(async () => { throw new Error("unknown method: genui.load_data"); }) }));
@@ -140,6 +149,42 @@ describe("genui stream rows", () => {
   it("passes openFile only on web", async () => {
     await mount(genuiRow(), { platform: "ios" });
     expect(standins.spec[0]!.openFile).toBeNull();
+  });
+});
+
+describe("genui feedback above the composer", () => {
+  async function putInInput(agentId: string, onDraft: (text: string) => Promise<void>, onFocusInput?: () => void) {
+    await act(async () => {
+      root = create(<GenuiQueueBar colors={theme.colors} agentId={agentId} onDraft={onDraft} onFocusInput={onFocusInput} />);
+    });
+    const button = root!.root.findByProps({ accessibilityLabel: "Put in input" });
+    await act(async () => { await button.props.onPress(); });
+  }
+
+  it("appends card feedback to the current draft, focuses the input and clears the queue", async () => {
+    const store = new ComposerDraftStore({
+      readItemSync: () => null, readItem: async () => null,
+      writeItem: async () => {}, subscribe: () => () => {},
+    });
+    const focus = vi.fn();
+    const remove = listenForDraftMutation(store, "draft", {
+      isActive: () => true, read: () => ({ text: "Already typed", attachments: [] }),
+      apply: vi.fn(), focus,
+    });
+    setQueued("chat", "choice", "Option B");
+    setQueued("chat", "comment", "Change the color");
+    await putInInput("chat", (text) => insertDraftText(store, "draft", text, false), () => focusDraftInput(store, "draft"));
+    expect(store.get("draft")?.text).toBe("Already typed\n\nOption B\n\nChange the color");
+    expect(focus).toHaveBeenCalledOnce();
+    expect(queueOf("chat")).toHaveLength(0);
+    remove();
+    await store.flush();
+  });
+
+  it("keeps feedback when draft insertion fails", async () => {
+    setQueued("failed", "comment", "Keep the title");
+    await putInInput("failed", async () => { throw new Error("Draft unavailable"); });
+    expect(queueOf("failed")).toEqual([{ id: "comment", text: "Keep the title" }]);
   });
 });
 
