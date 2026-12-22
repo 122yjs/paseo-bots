@@ -139,6 +139,15 @@ export function useBotChats(host: BotHost, bot: string | BotWorkspaceIdentity, e
   });
 }
 
+// @getpaseo/server 0.22.1 runtime.js:486 and plugin-process.js:835, wrapped by session.js:1934 / DaemonRpcError.
+const UNSUPPORTED_SUBAGENTS_RPC = new RegExp(
+  `^(?:Request failed:\\s*)?(?:Plugin \\S+ does not contribute RPC|Unknown RPC method:)\\s+${subagentsListRpc.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s+requestType=\\S+(?:\\s+code=\\S+)?)?$`,
+);
+
+function isUnsupportedSubagentsRpcError(error: unknown): boolean {
+  return UNSUPPORTED_SUBAGENTS_RPC.test(error instanceof Error ? error.message : String(error));
+}
+
 /** Child subagents spawned by a bot chat, including background ones hidden from Paseo's lists. */
 export function useChatSubagents(host: BotHost, chatId: string | null, enabled = true) {
   const queryClient = useQueryClient();
@@ -148,6 +157,7 @@ export function useChatSubagents(host: BotHost, chatId: string | null, enabled =
     enabled: enabled && !!host.api && !!chatId,
     refetchInterval: enabled
       ? (query) => {
+          if (query.state.status === "error") return 60_000;
           const active = query.state.data?.some((agent) => {
             const bucket = chatBucket(agent);
             return bucket === "running" || bucket === "waiting" || bucket === "needs_input";
@@ -161,7 +171,9 @@ export function useChatSubagents(host: BotHost, chatId: string | null, enabled =
           const result = await listRpc({ parentAgentId: chatId! });
           return result.agents as unknown as PaseoAgent[];
         } catch (error) {
-          if (signal?.aborted || (error instanceof Error && error.name === "AbortError")) throw error;
+          if (signal?.aborted || (error instanceof Error && error.name === "AbortError") || !isUnsupportedSubagentsRpcError(error)) {
+            throw error;
+          }
         }
       }
       return listChatSubagents(host.api!, chatId!, signal, fetchAllWorkspaces(queryClient, host, signal));

@@ -124,7 +124,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(subagentsListRpc, async ({ parentAgentId }, context) => {
     attach(context);
     const agents = await listChatSubagents(context.paseo, parentAgentId);
-    return { agents: agents as unknown as Record<string, unknown>[] };
+    return { agents };
   });
   server.handle(memoryListRpc, ({ botId }) => listMemory(botId));
   server.handle(memoryReadRpc, ({ botId, name }) => readMemory(botId, name));

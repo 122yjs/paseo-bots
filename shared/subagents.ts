@@ -1,5 +1,6 @@
-import { HELPER_LABEL, PARENT_AGENT_LABEL } from "./chat";
-import { reportTo } from "./handoff";
+import { HELPER_LABEL, isSubagentLabels, isWorktreeWorkspace, PARENT_AGENT_LABEL } from "./chat";
+import { reportTo, type ReportTo } from "./handoff";
+import { listAllWorkspaces, mergeAgent, type ListPageInfo, type WorkspaceListApi } from "./listing";
 import { bucketRank, chatBucket, type ChatBucketInput } from "./sidebar";
 
 export interface AgentListEntry<Agent> {
@@ -8,10 +9,7 @@ export interface AgentListEntry<Agent> {
 
 export interface AgentListPage<Agent> {
   readonly entries: readonly AgentListEntry<Agent>[];
-  readonly pageInfo?: {
-    readonly hasMore: boolean;
-    readonly nextCursor: string | null;
-  } | null;
+  readonly pageInfo?: ListPageInfo | null;
 }
 
 export interface SubagentLike extends ChatBucketInput {
@@ -41,15 +39,14 @@ export interface AgentListOptions {
 
 export interface SubagentWorkspaceEntry {
   readonly id: string;
+  readonly projectRootPath?: string | null;
+  readonly workspaceDirectory?: string | null;
   readonly metadata?: Readonly<Record<string, unknown>> | null;
 }
 
-export interface AgentListApi<Agent extends SubagentLike = SubagentLike> {
+export interface AgentListApi<Agent extends SubagentLike = SubagentLike> extends WorkspaceListApi<SubagentWorkspaceEntry> {
   readonly agents: {
     list(options?: AgentListOptions): Promise<AgentListPage<Agent>>;
-  };
-  readonly workspaces?: {
-    list(options?: { filter: { includeBackground: boolean } }): Promise<{ readonly entries: readonly SubagentWorkspaceEntry[] }>;
   };
 }
 
@@ -72,12 +69,12 @@ export async function collectAgentPages<Agent extends SubagentLike>(
     });
     for (const { agent } of result.entries) {
       if (accept && !accept(agent)) continue;
-      const previous = agents.get(agent.id);
-      if (!previous || (Date.parse(agent.updatedAt) || 0) >= (Date.parse(previous.updatedAt) || 0)) agents.set(agent.id, agent);
+      mergeAgent(agents, agent);
     }
-    cursor = result.pageInfo?.hasMore ? result.pageInfo.nextCursor : null;
-    if (result.pageInfo?.hasMore && (!cursor || cursors.has(cursor))) throw new Error("Paseo could not load the next page of chats. Retry the chat list.");
-    if (cursor) cursors.add(cursor);
+    const next = result.pageInfo?.hasMore ? (result.pageInfo.nextCursor ?? null) : null;
+    if (result.pageInfo?.hasMore && (!next || cursors.has(next))) throw new Error("Paseo could not load the next page of chats. Retry the chat list.");
+    if (next) cursors.add(next);
+    cursor = next;
   } while (cursor);
 }
 
@@ -99,25 +96,27 @@ export function sortSubagents<Agent extends SubagentLike>(agents: readonly Agent
   });
 }
 
-async function reportingWorkspaceIds<Agent extends SubagentLike>(
+async function reportingWorktreeMarkers<Agent extends SubagentLike>(
   api: AgentListApi<Agent>,
   chatId: string,
   signal?: AbortSignal,
   workspaces?: readonly SubagentWorkspaceEntry[] | Promise<readonly SubagentWorkspaceEntry[] | undefined>,
-): Promise<Set<string>> {
-  const ids = new Set<string>();
-  if (signal?.aborted) return ids;
+): Promise<Map<string, ReportTo>> {
+  const markers = new Map<string, ReportTo>();
+  if (signal?.aborted) return markers;
   try {
     // Callers may share a cached workspace list; without one, ask the host.
-    const entries = (await workspaces) ?? (await api.workspaces?.list?.({ filter: { includeBackground: true } }))?.entries ?? [];
+    const entries = (await workspaces) ?? (await listAllWorkspaces(api, signal));
     for (const workspace of entries) {
-      if (reportTo(workspace.metadata)?.chatId === chatId) ids.add(workspace.id);
+      const candidate = reportTo(workspace.metadata);
+      // Match handoff-notifications.ts: only worktree markers cover agents started after delegation.
+      if (candidate?.chatId === chatId && isWorktreeWorkspace(workspace)) markers.set(workspace.id, candidate);
     }
   } catch (error) {
     if (error instanceof Error && error.name === "AbortError") throw error;
     // Agent markers still work when the host cannot list workspaces.
   }
-  return ids;
+  return markers;
 }
 
 /** Direct children and project agents that still report to the chat after detaching. */
@@ -129,14 +128,16 @@ export async function listChatSubagents<Agent extends SubagentLike>(
 ): Promise<Agent[]> {
   const agents = new Map<string, Agent>();
   const isVisible = (agent: Agent) => agent.id !== parentAgentId && !agent.internal && !agent.labels?.[HELPER_LABEL];
-  const [, workspaceIds] = await Promise.all([
+  const [, worktreeMarkers] = await Promise.all([
     collectAgentPages(api, { labels: { [PARENT_AGENT_LABEL]: parentAgentId }, includeBackground: true }, signal, agents, isVisible),
-    reportingWorkspaceIds(api, parentAgentId, signal, workspaces),
+    reportingWorktreeMarkers(api, parentAgentId, signal, workspaces),
   ]);
   await collectAgentPages(api, { includeBackground: true }, signal, agents, (agent) => {
-    if (!isVisible(agent)) return false;
-    return reportTo(agent.metadata)?.chatId === parentAgentId ||
-      (agent.workspaceId != null && workspaceIds.has(agent.workspaceId));
+    if (!isVisible(agent) || isSubagentLabels(agent.labels as Record<string, string> | null | undefined)) return false;
+    const own = reportTo(agent.metadata);
+    if (own) return own.chatId === parentAgentId;
+    const workspaceMarker = agent.workspaceId != null ? worktreeMarkers.get(agent.workspaceId) : undefined;
+    return Boolean(workspaceMarker && agent.createdAt && Date.parse(agent.createdAt) > Date.parse(workspaceMarker.markedAt));
   });
   return sortSubagents([...agents.values()].filter((agent) => !agent.archivedAt));
 }

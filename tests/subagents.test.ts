@@ -9,7 +9,10 @@ import { REPORT_TO_METADATA } from "../shared/handoff";
 
 const hooks = vi.hoisted(() => ({
   rpc: vi.fn(),
-  queryOptions: null as null | { queryFn: (ctx: { signal?: AbortSignal }) => Promise<unknown> },
+  queryOptions: null as null | {
+    queryFn: (ctx: { signal?: AbortSignal }) => Promise<unknown>;
+    refetchInterval?: false | ((query: { state: { status: string; data?: PaseoAgent[] } }) => number);
+  },
   fetchQuery: vi.fn(),
 }));
 vi.mock("react-native", () => ({ Platform: { OS: "web" } }));
@@ -131,14 +134,38 @@ describe("listChatSubagents", () => {
     const workspaces = {
       list: vi.fn().mockResolvedValue({
         entries: [
-          { id: "worktree", metadata: marker("parent-1") },
-          { id: "other-worktree", metadata: marker("parent-2") },
+          { id: "worktree", projectRootPath: "/repo", workspaceDirectory: "/repo-wt", metadata: marker("parent-1") },
+          { id: "other-worktree", projectRootPath: "/repo", workspaceDirectory: "/repo-wt-2", metadata: marker("parent-2") },
         ],
       }),
     };
 
     const result = await listChatSubagents({ agents: { list }, workspaces } as never, "parent-1");
     expect(result.map((agent) => agent.id)).toEqual(["child", "continuation"]);
+  });
+
+  it("excludes conflicting own report-to, parent-labeled, main-checkout, and pre-marker agents", async () => {
+    const list = vi.fn(async ({ filter }) => ({
+      entries: filter.labels ? [] : [
+        { agent: makeAgent("conflict-own", { labels: {}, workspaceId: "wt-1", metadata: marker("parent-2") }) },
+        { agent: makeAgent("other-parent-label", { labels: { "paseo.parent-agent-id": "parent-2" }, workspaceId: "wt-1" }) },
+        { agent: makeAgent("main-checkout", { labels: {}, workspaceId: "main-1" }) },
+        { agent: makeAgent("before-marker", { labels: {}, workspaceId: "wt-1", createdAt: "2026-12-14T23:59:59Z" }) },
+        { agent: makeAgent("equal-marker", { labels: {}, workspaceId: "wt-1", createdAt: "2026-12-15T00:00:00Z" }) },
+        { agent: makeAgent("after-marker", { labels: {}, workspaceId: "wt-1", createdAt: "2026-12-15T00:00:01Z" }) },
+      ],
+    }));
+    const workspaces = {
+      list: vi.fn().mockResolvedValue({
+        entries: [
+          { id: "wt-1", projectRootPath: "/repo", workspaceDirectory: "/repo-wt", metadata: marker("parent-1") },
+          { id: "main-1", projectRootPath: "/repo", workspaceDirectory: "/repo", metadata: marker("parent-1") },
+        ],
+      }),
+    };
+
+    const result = await listChatSubagents({ agents: { list }, workspaces } as never, "parent-1");
+    expect(result.map((agent) => agent.id)).toEqual(["after-marker"]);
   });
 
   it("sorts subagents by urgency rank and then latest updatedAt", () => {
@@ -162,10 +189,13 @@ describe("listChatSubagents", () => {
     ]);
   });
 
-  it("preserves all agent snapshot fields in subagentsListRpc output and falls back to client scan on RPC failure", async () => {
+  it("validates required subagent fields with passthrough, falls back only on unsupported RPC errors, and backs off polling on error", async () => {
     const child = makeAgent("child-1", { metadata: { custom: true }, workspaceId: "wks-1" } as Partial<PaseoAgent>);
     const parsed = subagentsListRpc.output.parse({ agents: [child] });
     expect(parsed.agents[0]).toEqual(child);
+    expect(subagentsListRpc.output.safeParse({ agents: [{ id: "child-1", status: "idle" }] }).success).toBe(false);
+    expect(subagentsListRpc.output.safeParse({ agents: [{ id: "child-1", updatedAt: "2026-12-16T00:00:00Z" }] }).success).toBe(false);
+    expect(subagentsListRpc.output.safeParse({ agents: [{ status: "idle", updatedAt: "2026-12-16T00:00:00Z" }] }).success).toBe(false);
     expect(subagentsListRpc.input.safeParse({ parentAgentId: "parent-1", extra: true }).success).toBe(false);
 
     const { useChatSubagents } = await import("../client/data");
@@ -174,9 +204,6 @@ describe("listChatSubagents", () => {
       pageInfo: { hasMore: false, nextCursor: null },
     }));
     const host = { api: { agents: { list }, workspaces: { list: vi.fn() } }, key: "local", label: "Local", isLocal: true, online: true } as never;
-    hooks.fetchQuery.mockResolvedValueOnce([]);
-    hooks.rpc.mockReset();
-    hooks.rpc.mockRejectedValueOnce(new Error("unknown method"));
 
     let renderer: ReturnType<typeof create> | undefined;
     function Harness() {
@@ -186,10 +213,38 @@ describe("listChatSubagents", () => {
     await act(async () => {
       renderer = create(createElement(Harness));
     });
+
+    hooks.rpc.mockReset();
+    hooks.fetchQuery.mockReset();
+    hooks.rpc.mockRejectedValueOnce(new Error("Request failed: Plugin RPC timed out: paseo-bots.bots.subagents.list requestType=plugin.rpc.invoke.request code=handler_error"));
+    await expect(hooks.queryOptions!.queryFn({})).rejects.toThrow("timed out");
+    expect(list).not.toHaveBeenCalled();
+    expect(hooks.fetchQuery).not.toHaveBeenCalled();
+
+    hooks.rpc.mockRejectedValueOnce(new Error("network down"));
+    await expect(hooks.queryOptions!.queryFn({})).rejects.toThrow("network down");
+    expect(list).not.toHaveBeenCalled();
+
+    hooks.rpc.mockRejectedValueOnce(new Error("Plugin is not available: paseo-bots"));
+    await expect(hooks.queryOptions!.queryFn({})).rejects.toThrow("not available");
+    expect(list).not.toHaveBeenCalled();
+
+    hooks.fetchQuery.mockResolvedValueOnce([]);
+    hooks.rpc.mockRejectedValueOnce(new Error("Request failed: Plugin paseo-bots does not contribute RPC bots.subagents.list requestType=plugin.rpc.invoke.request code=handler_error"));
     const result = await hooks.queryOptions!.queryFn({});
     expect(hooks.rpc).toHaveBeenCalledWith({ parentAgentId: "parent-1" });
     expect(hooks.fetchQuery).toHaveBeenCalledTimes(1);
     expect((result as PaseoAgent[]).map((agent) => agent.id)).toEqual(["child-1"]);
+
+    hooks.fetchQuery.mockResolvedValueOnce([]);
+    hooks.rpc.mockRejectedValueOnce(new Error("Unknown RPC method: bots.subagents.list"));
+    const result2 = await hooks.queryOptions!.queryFn({});
+    expect((result2 as PaseoAgent[]).map((agent) => agent.id)).toEqual(["child-1"]);
+
+    const interval = hooks.queryOptions!.refetchInterval as (query: { state: { status: string; data?: PaseoAgent[] } }) => number;
+    expect(interval({ state: { status: "error", data: [makeAgent("active", { status: "running" })] } })).toBe(60_000);
+    expect(interval({ state: { status: "success", data: [makeAgent("active", { status: "running" })] } })).toBe(5_000);
+    expect(interval({ state: { status: "success", data: [makeAgent("idle", { status: "idle" })] } })).toBe(15_000);
     await act(async () => renderer!.unmount());
   });
 });
