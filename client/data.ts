@@ -155,6 +155,7 @@ export function useChatSubagents(host: BotHost, chatId: string | null, enabled =
   return useQuery<PaseoAgent[]>({
     queryKey: ["paseo-bots", "subagents", host.key, chatId],
     enabled: enabled && !!host.api && !!chatId,
+    retry: false,
     refetchInterval: enabled
       ? (query) => {
           if (query.state.status === "error") return 60_000;
