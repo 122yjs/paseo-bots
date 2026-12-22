@@ -142,4 +142,34 @@ describe("bot chat directory", () => {
     const result = await listBotChats({ agents: { list }, workspaces } as never, "bot-x");
     expect(result.map((item) => item.id)).toEqual(["labeled-only"]);
   });
+
+  it("runs workspace queries concurrently with the label query", async () => {
+    let releaseLabel!: () => void;
+    const labelDone = new Promise<void>((resolve) => {
+      releaseLabel = resolve;
+    });
+    const started: string[] = [];
+    const list = vi.fn(async ({ filter }: { filter: Record<string, unknown> }) => {
+      if (filter.labels) {
+        started.push("labels");
+        await labelDone;
+        return { entries: [agent("labeled", "2026-11-16", null, { labels: { "paseo-bots.bot": "bot-x" } })], pageInfo: { hasMore: false } };
+      }
+      started.push(String(filter.workspaceId));
+      if (started.includes("wks-1") && started.includes("wks-2")) releaseLabel();
+      return { entries: [agent(`chat-${String(filter.workspaceId)}`, "2026-11-17", null, { labels: {} })], pageInfo: { hasMore: false } };
+    });
+
+    const result = await listBotChats(
+      { agents: { list } } as never,
+      "bot-x",
+      undefined,
+      "local",
+      { workspaceIds: Promise.resolve(["wks-1", "wks-2"]) },
+    );
+    expect(started).toContain("labels");
+    expect(started).toContain("wks-1");
+    expect(started).toContain("wks-2");
+    expect(result.map((item) => item.id).sort()).toEqual(["chat-wks-1", "chat-wks-2", "labeled"]);
+  });
 });

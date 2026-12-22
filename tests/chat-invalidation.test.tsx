@@ -46,11 +46,25 @@ function makePaseo() {
   return { paseo: { agents: { subscribe, list, ref } }, emit: (update: unknown) => listener?.(update), subscribe, list, unsubscribe, release, ref };
 }
 
-function setup(seed: Array<[readonly unknown[], unknown]> = []) {
+function setup(
+  seed: Array<[readonly unknown[], unknown]> = [],
+  meta: Array<[readonly unknown[], Record<string, unknown>]> = [],
+) {
   const p = makePaseo();
   state.paseo = p.paseo;
   const cache = new Map<string, unknown>();
-  for (const [key, value] of seed) cache.set(JSON.stringify(key), value);
+  const keyList = new Map<string, readonly unknown[]>();
+  const metaMap = new Map<string, Record<string, unknown>>();
+  for (const [key, value] of seed) {
+    const id = JSON.stringify(key);
+    cache.set(id, value);
+    keyList.set(id, key);
+  }
+  for (const [key, value] of meta) {
+    const id = JSON.stringify(key);
+    metaMap.set(id, value);
+    if (!keyList.has(id)) keyList.set(id, key);
+  }
   const invalidateQueries = vi.fn(async (_options: { queryKey?: readonly unknown[] }) => {});
   const getQueryData = vi.fn((key: readonly unknown[]) => cache.get(JSON.stringify(key)));
   const setQueryData = vi.fn((key: readonly unknown[], updater: unknown) => {
@@ -58,10 +72,17 @@ function setup(seed: Array<[readonly unknown[], unknown]> = []) {
     const previous = cache.get(id);
     const next = typeof updater === "function" ? (updater as (current: unknown) => unknown)(previous) : updater;
     cache.set(id, next);
+    keyList.set(id, key);
     return next;
   });
-  state.queryClient = { invalidateQueries, getQueryData, setQueryData };
-  return { ...p, invalidateQueries, getQueryData, setQueryData, cache };
+  const getQueryCache = vi.fn(() => ({
+    findAll: ({ queryKey }: { queryKey?: readonly unknown[] } = {}) =>
+      [...keyList.entries()]
+        .filter(([, key]) => !queryKey || queryKey.every((part, index) => key[index] === part))
+        .map(([id, key]) => ({ queryKey: key, state: { data: cache.get(id) }, meta: metaMap.get(id) })),
+  }));
+  state.queryClient = { invalidateQueries, getQueryData, setQueryData, getQueryCache };
+  return { ...p, invalidateQueries, getQueryData, setQueryData, getQueryCache, cache };
 }
 
 const agent = (overrides: Record<string, unknown> = {}) => ({
@@ -298,5 +319,65 @@ describe("useChatInvalidation", () => {
       await vi.advanceTimersByTimeAsync(1_500);
     });
     expect(p.invalidateQueries.mock.calls).toEqual([[{ queryKey: key }]]);
+  });
+
+  it("ignores unrelated workers, targets only the owning bot for unlabeled chats, and probes unknown workspaces once", async () => {
+    vi.useFakeTimers();
+    const botA = { id: "bot-a", name: "Alpha", cwd: null, chatWorkspace: "background" as const };
+    const botB = { id: "bot-b", name: "Beta", cwd: null, chatWorkspace: "background" as const };
+    const keyA = ["paseo-bots", "chats", "srv-1", "bot-a"] as const;
+    const keyB = ["paseo-bots", "chats", "srv-1", "bot-b"] as const;
+    const workspacesKey = ["paseo-bots", "all-workspaces", "srv-1"] as const;
+    const p = setup(
+      [
+        [
+          workspacesKey,
+          [
+            { id: "wks-a", background: true, projectRootPath: "/data/Bots", workspaceDirectory: "/data/Bots/bot-a", title: "Alpha" },
+            { id: "wks-b", background: true, projectRootPath: "/data/Bots", workspaceDirectory: "/data/Bots/bot-b", title: "Beta" },
+            { id: "wks-other", background: false, projectRootPath: "/projects/app", workspaceDirectory: "/projects/app", title: "App" },
+          ],
+        ],
+        [keyA, [cachedAgent({ id: "chat-a", activityAt: "2026-01-01T00:00:00Z" })]],
+        [keyB, [cachedAgent({ id: "chat-b", activityAt: "2026-01-01T00:00:00Z" })]],
+      ],
+      [
+        [keyA, { bot: botA }],
+        [keyB, { bot: botB }],
+      ],
+    );
+    await act(async () => {
+      root = create(<Harness />);
+    });
+
+    await act(async () => {
+      p.emit(upsert({ id: "worker-1", workspaceId: "wks-other", labels: {} }));
+      await vi.advanceTimersByTimeAsync(1_500);
+    });
+    expect(p.invalidateQueries).not.toHaveBeenCalled();
+    expect(p.setQueryData).not.toHaveBeenCalled();
+
+    await act(async () => {
+      p.emit(upsert({ id: "unlabeled-a", workspaceId: "wks-a", labels: {} }));
+      await vi.advanceTimersByTimeAsync(1_500);
+    });
+    expect(p.invalidateQueries.mock.calls).toEqual([[{ queryKey: keyA }]]);
+
+    p.invalidateQueries.mockClear();
+    await act(async () => {
+      p.emit(upsert({ id: "new-worker", workspaceId: "wks-new", labels: {} }));
+      await vi.advanceTimersByTimeAsync(1_500);
+    });
+    expect(p.invalidateQueries.mock.calls).toEqual([
+      [{ queryKey: workspacesKey }],
+      [{ queryKey: ["paseo-bots", "chats", "srv-1"] }],
+    ]);
+
+    p.invalidateQueries.mockClear();
+    await act(async () => {
+      p.emit(upsert({ id: "new-worker", workspaceId: "wks-new", labels: {} }));
+      await vi.advanceTimersByTimeAsync(1_500);
+    });
+    expect(p.invalidateQueries).not.toHaveBeenCalled();
   });
 });
