@@ -32,7 +32,7 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-function makePaseo() {
+function makePaseo(workspacesList?: ReturnType<typeof vi.fn>) {
   let listener: ((update: unknown) => void) | null = null;
   const unsubscribe = vi.fn(() => {
     listener = null;
@@ -44,14 +44,18 @@ function makePaseo() {
   });
   const list = vi.fn(async () => ({ subscription: { release } }));
   const ref = vi.fn(() => ({ address: { serverId: "srv-1" } }));
-  return { paseo: { agents: { subscribe, list, ref } }, emit: (update: unknown) => listener?.(update), subscribe, list, unsubscribe, release, ref };
+  const paseo = workspacesList
+    ? { agents: { subscribe, list, ref }, workspaces: { list: workspacesList } }
+    : { agents: { subscribe, list, ref } };
+  return { paseo, emit: (update: unknown) => listener?.(update), subscribe, list, unsubscribe, release, ref };
 }
 
 function setup(
   seed: Array<[readonly unknown[], unknown]> = [],
   meta: Array<[readonly unknown[], Record<string, unknown>]> = [],
+  workspacesList?: ReturnType<typeof vi.fn>,
 ) {
-  const p = makePaseo();
+  const p = makePaseo(workspacesList);
   state.paseo = p.paseo;
   const cache = new Map<string, unknown>();
   const keyList = new Map<string, readonly unknown[]>();
@@ -322,23 +326,28 @@ describe("useChatInvalidation", () => {
     expect(p.invalidateQueries.mock.calls).toEqual([[{ queryKey: key }]]);
   });
 
-  it("ignores unrelated workers, targets only the owning bot for unlabeled chats, and probes unknown workspaces once", async () => {
+  it("ignores unrelated workers, targets only the owning bot for unlabeled chats, and probes unknown workspaces without invalidating ordinary projects", async () => {
     vi.useFakeTimers();
     const botA = { id: "bot-a", name: "Alpha", cwd: null, chatWorkspace: "background" as const };
     const botB = { id: "bot-b", name: "Beta", cwd: null, chatWorkspace: "background" as const };
     const keyA = ["paseo-bots", "chats", "srv-1", "bot-a"] as const;
     const keyB = ["paseo-bots", "chats", "srv-1", "bot-b"] as const;
     const workspacesKey = ["paseo-bots", "all-workspaces", "srv-1"] as const;
+    const knownWorkspaces = [
+      { id: "wks-a", background: true, projectRootPath: "/data/Bots", workspaceDirectory: "/data/Bots/bot-a", title: "Alpha" },
+      { id: "wks-b", background: true, projectRootPath: "/data/Bots", workspaceDirectory: "/data/Bots/bot-b", title: "Beta" },
+      { id: "wks-other", background: false, projectRootPath: "/projects/app", workspaceDirectory: "/projects/app", title: "App" },
+    ];
+    const workspacesList = vi.fn(async () => ({
+      entries: [
+        ...knownWorkspaces,
+        { id: "wks-new", background: false, projectRootPath: "/projects/other", workspaceDirectory: "/projects/other", title: "Other" },
+      ],
+      pageInfo: { hasMore: false, nextCursor: null },
+    }));
     const p = setup(
       [
-        [
-          workspacesKey,
-          [
-            { id: "wks-a", background: true, projectRootPath: "/data/Bots", workspaceDirectory: "/data/Bots/bot-a", title: "Alpha" },
-            { id: "wks-b", background: true, projectRootPath: "/data/Bots", workspaceDirectory: "/data/Bots/bot-b", title: "Beta" },
-            { id: "wks-other", background: false, projectRootPath: "/projects/app", workspaceDirectory: "/projects/app", title: "App" },
-          ],
-        ],
+        [workspacesKey, knownWorkspaces],
         [keyA, [cachedAgent({ id: "chat-a", activityAt: "2026-01-01T00:00:00Z" })]],
         [keyB, [cachedAgent({ id: "chat-b", activityAt: "2026-01-01T00:00:00Z" })]],
       ],
@@ -346,6 +355,7 @@ describe("useChatInvalidation", () => {
         [keyA, { bot: botA }],
         [keyB, { bot: botB }],
       ],
+      workspacesList,
     );
     await act(async () => {
       root = create(<Harness />);
@@ -367,18 +377,45 @@ describe("useChatInvalidation", () => {
     p.invalidateQueries.mockClear();
     await act(async () => {
       p.emit(upsert({ id: "new-worker", workspaceId: "wks-new", labels: {} }));
+      await Promise.resolve();
       await vi.advanceTimersByTimeAsync(1_500);
     });
-    expect(p.invalidateQueries.mock.calls).toEqual([
-      [{ queryKey: workspacesKey }],
-      [{ queryKey: ["paseo-bots", "chats", "srv-1"] }],
-    ]);
+    expect(workspacesList).toHaveBeenCalledTimes(1);
+    expect(p.setQueryData).toHaveBeenCalledWith(workspacesKey, expect.arrayContaining([expect.objectContaining({ id: "wks-new" })]));
+    expect(p.invalidateQueries).not.toHaveBeenCalled();
 
+    workspacesList.mockResolvedValueOnce({
+      entries: [
+        ...knownWorkspaces,
+        { id: "wks-new", background: false, projectRootPath: "/projects/other", workspaceDirectory: "/projects/other", title: "Other" },
+        { id: "wks-new-bot-a", background: true, projectRootPath: "/data/Bots", workspaceDirectory: "/data/Bots/bot-a", title: "Alpha" },
+      ],
+      pageInfo: { hasMore: false, nextCursor: null },
+    });
+    await act(async () => {
+      p.emit(upsert({ id: "new-chat-a", workspaceId: "wks-new-bot-a", labels: {} }));
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(1_500);
+    });
+    expect(p.invalidateQueries.mock.calls).toEqual([[{ queryKey: keyA }]]);
+
+    workspacesList.mockClear();
     p.invalidateQueries.mockClear();
     await act(async () => {
-      p.emit(upsert({ id: "new-worker", workspaceId: "wks-new", labels: {} }));
+      p.emit(upsert({ id: "missing-1", workspaceId: "wks-missing", labels: {} }));
+      await Promise.resolve();
       await vi.advanceTimersByTimeAsync(1_500);
     });
+    expect(workspacesList).toHaveBeenCalledTimes(1);
+    expect(p.invalidateQueries).not.toHaveBeenCalled();
+
+    workspacesList.mockClear();
+    p.invalidateQueries.mockClear();
+    await act(async () => {
+      p.emit(upsert({ id: "missing-2", workspaceId: "wks-missing", labels: {} }));
+      await vi.advanceTimersByTimeAsync(1_500);
+    });
+    expect(workspacesList).not.toHaveBeenCalled();
     expect(p.invalidateQueries).not.toHaveBeenCalled();
   });
 });

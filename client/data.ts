@@ -4,6 +4,7 @@ import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-quer
 import { useEffect, useMemo } from "react";
 import { BOT_LABEL } from "../shared/bot";
 import { HELPER_LABEL, isBotWorkspace, isNotBotChat, PARENT_AGENT_LABEL, type BotWorkspaceCandidate, type BotWorkspaceIdentity } from "../shared/chat";
+import { botWorkspaceIdentity, listAllWorkspaces } from "../shared/listing";
 import { paseoToolsState, type PaseoToolsConfig } from "../shared/paseo-tools";
 import { subagentsListRpc } from "../shared/rpc";
 import { chatBucket, orderChats } from "../shared/sidebar";
@@ -107,7 +108,7 @@ function fetchAllWorkspaces(queryClient: QueryClient, host: BotHost, signal?: Ab
     .fetchQuery({
       queryKey: ["paseo-bots", "all-workspaces", host.key],
       staleTime: 15_000,
-      queryFn: async () => (await host.api!.workspaces.list({ filter: { includeBackground: true } })).entries,
+      queryFn: ({ signal: querySignal }) => listAllWorkspaces(host.api!, querySignal),
     })
     .then(
       (entries) => entries,
@@ -121,10 +122,7 @@ function fetchAllWorkspaces(queryClient: QueryClient, host: BotHost, signal?: Ab
 export function useBotChats(host: BotHost, bot: string | BotWorkspaceIdentity, enabled = true) {
   const queryClient = useQueryClient();
   const botId = typeof bot === "string" ? bot : bot.id;
-  const identity: BotWorkspaceIdentity =
-    typeof bot === "string"
-      ? { id: bot, name: "", cwd: null, chatWorkspace: "background" }
-      : { id: bot.id, name: bot.name, cwd: bot.cwd, chatWorkspace: bot.chatWorkspace };
+  const identity = botWorkspaceIdentity(bot);
   return useQuery({
     queryKey: ["paseo-bots", "chats", host.key, botId],
     meta: { bot: identity },
@@ -172,6 +170,8 @@ export function useChatSubagents(host: BotHost, chatId: string | null, enabled =
 }
 
 const INVALIDATION_THROTTLE_MS = 1_500;
+const WORKSPACE_PROBE_TTL_MS = 60_000;
+const WORKSPACE_PROBE_MAX_ENTRIES = 500;
 
 interface SharedInvalidator {
   refs: number;
@@ -203,7 +203,10 @@ function createInvalidator(paseo: PaseoApi, queryClient: QueryClient, remove: ()
   let timer: ReturnType<typeof setTimeout> | null = null;
   let subscription: { release(): Promise<void> } | null = null;
   const pending = new Map<string, readonly unknown[]>();
-  const probedWorkspaces = new Set<string>();
+  const probedWorkspaces = new Map<string, number>();
+  const abort = new AbortController();
+  let probeSeq = 0;
+  let appliedProbeSeq = 0;
   const flush = () => {
     timer = null;
     if (closed) return;
@@ -262,6 +265,44 @@ function createInvalidator(paseo: PaseoApi, queryClient: QueryClient, remove: ()
     }
     if (agent.id !== parentId && !agent.internal && !agent.labels?.[HELPER_LABEL]) queue(key);
   };
+  const markWorkspaceProbed = (probeKey: string): boolean => {
+    const now = Date.now();
+    for (const [key, expiresAt] of probedWorkspaces) {
+      if (expiresAt <= now) probedWorkspaces.delete(key);
+    }
+    const existing = probedWorkspaces.get(probeKey);
+    if (existing !== undefined && existing > now) return false;
+    while (probedWorkspaces.size >= WORKSPACE_PROBE_MAX_ENTRIES) {
+      const oldest = probedWorkspaces.keys().next().value;
+      if (oldest === undefined) break;
+      probedWorkspaces.delete(oldest);
+    }
+    probedWorkspaces.set(probeKey, now + WORKSPACE_PROBE_TTL_MS);
+    return true;
+  };
+  const probeWorkspace = (serverId: string, workspaceId: string) => {
+    if (typeof paseo.workspaces?.list !== "function") return;
+    if (!markWorkspaceProbed(`${serverId}\0${workspaceId}`)) return;
+    const seq = ++probeSeq;
+    void listAllWorkspaces(paseo, abort.signal)
+      .then((fresh) => {
+        if (closed) return;
+        if (seq > appliedProbeSeq) {
+          appliedProbeSeq = seq;
+          queryClient.setQueryData(["paseo-bots", "all-workspaces", serverId], fresh);
+        }
+        const found = fresh.find((entry) => entry.id === workspaceId);
+        if (!found) return;
+        for (const query of queryClient.getQueryCache().findAll({ queryKey: ["paseo-bots", "chats", serverId] })) {
+          const botId = typeof query.queryKey[3] === "string" ? query.queryKey[3] : undefined;
+          const metaBot = (query.meta as { bot?: BotWorkspaceIdentity } | undefined)?.bot;
+          if (botId && metaBot && isBotWorkspace(found, metaBot)) {
+            queue(["paseo-bots", "chats", serverId, botId]);
+          }
+        }
+      })
+      .catch(() => {});
+  };
   const routeUnlabeledAgent = (serverId: string, agent: PaseoAgent, activityAt: string) => {
     if (isNotBotChat(agent.labels)) return;
     const workspaceId = agent.workspaceId;
@@ -280,14 +321,7 @@ function createInvalidator(paseo: PaseoApi, queryClient: QueryClient, remove: ()
         patchBotChat(serverId, botId, agent, activityAt);
       }
     }
-    if (!matched && workspaceId && !workspace) {
-      const probeKey = `${serverId}\0${workspaceId}`;
-      if (!probedWorkspaces.has(probeKey)) {
-        probedWorkspaces.add(probeKey);
-        queue(["paseo-bots", "all-workspaces", serverId]);
-        queue(["paseo-bots", "chats", serverId]);
-      }
-    }
+    if (!matched && workspaceId && !workspace) probeWorkspace(serverId, workspaceId);
   };
   const unsubscribe = paseo.agents.subscribe((update) => {
     if (update.kind !== "upsert") {
@@ -317,6 +351,7 @@ function createInvalidator(paseo: PaseoApi, queryClient: QueryClient, remove: ()
     dispose() {
       if (closed) return;
       closed = true;
+      abort.abort();
       if (timer !== null) clearTimeout(timer);
       timer = null;
       pending.clear();

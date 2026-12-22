@@ -7,6 +7,7 @@ import { Animated, Easing, Platform, Pressable, Text, View, type LayoutRectangle
 import type { Bot, BotGroup, BotListUi } from "../shared/bot";
 import { displayTitle } from "../shared/chat";
 import type { TeamTab } from "../shared/groups";
+import { botWorkspaceIdentity } from "../shared/listing";
 import { aggregateBuckets, chatBucket, orderChats, reorderKey, SIDEBAR_GROUP_LIMIT, type ChatBucket } from "../shared/sidebar";
 import { Avatar } from "./Avatar";
 import { useBotChats, useBotHost, type LocalHost } from "./data";
@@ -110,6 +111,7 @@ export function BotSidebar(props: BotSidebarProps) {
   const cached = useQueries({
     queries: terms.length ? available.map((bot) => ({
       queryKey: ["paseo-bots", "chats", bot.hostId || props.localHost.id, bot.id],
+      meta: { bot: botWorkspaceIdentity(bot) },
       enabled: false,
       select: (chats: PaseoAgent[]) => chats,
     })) : [],
