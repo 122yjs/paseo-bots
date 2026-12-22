@@ -391,6 +391,13 @@ export const commandRemoveRpc = defineRpc({
 export const MAX_CHAT_TITLE_CHARS = 200;
 const AgentId = z.string().min(1).max(200);
 
+/** Subagents and detached handoff agents belonging to a bot chat, scanned over loopback on the host. */
+export const subagentsListRpc = defineRpc({
+  name: "bots.subagents.list",
+  input: z.object({ parentAgentId: AgentId }).strict(),
+  output: z.object({ agents: z.array(z.record(z.string(), z.unknown())) }),
+});
+
 /** Renames a bot chat, as Paseo's own Rename does. */
 export const chatRenameRpc = defineRpc({
   name: "bots.chat.rename",

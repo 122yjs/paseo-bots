@@ -27,6 +27,7 @@ import { BOT_TOOLS } from "./server/tools";
 import { saveUpload } from "./server/uploads";
 import { botSettings, EMPTY_LIBRARY } from "./shared/bot";
 import { shellCommand } from "./shared/commands";
+import { listChatSubagents } from "./shared/subagents";
 import {
   commandAllowRpc,
   commandListRpc,
@@ -70,6 +71,7 @@ import {
   skillImportRpc,
   skillReadRpc,
   skillWriteRpc,
+  subagentsListRpc,
   systemPromptRpc,
   uploadRpc,
 } from "./shared/rpc";
@@ -119,6 +121,11 @@ export default function contribute(server: PluginServerContext) {
     return ensureBotHome(input);
   });
   server.handle(systemPromptRpc, async (input, context) => systemPrompt(input, await library(), context.paseo, await host.values()));
+  server.handle(subagentsListRpc, async ({ parentAgentId }, context) => {
+    attach(context);
+    const agents = await listChatSubagents(context.paseo, parentAgentId);
+    return { agents: agents as unknown as Record<string, unknown>[] };
+  });
   server.handle(memoryListRpc, ({ botId }) => listMemory(botId));
   server.handle(memoryReadRpc, ({ botId, name }) => readMemory(botId, name));
   server.handle(memoryWriteRpc, async ({ botId, name, text, expectedRevision }) => {

@@ -1,10 +1,10 @@
 import { BOT_LABEL } from "../shared/bot";
-import { HELPER_LABEL, isBotWorkspace, isNotBotChat, PARENT_AGENT_LABEL, type BotWorkspaceIdentity } from "../shared/chat";
-import { reportTo } from "../shared/handoff";
+import { isBotWorkspace, isNotBotChat, type BotWorkspaceIdentity } from "../shared/chat";
+import { collectAgentPages } from "../shared/subagents";
 import type { PaseoAgent, PaseoApi } from "./paseo";
 import { isChatArchiving } from "./chat-archive";
 import { observeChatActivity } from "./chat-activity";
-import { bucketRank, chatBucket, orderChats } from "../shared/sidebar";
+import { orderChats } from "../shared/sidebar";
 
 export type BotChat = PaseoAgent & { activityAt: string };
 
@@ -15,36 +15,6 @@ export interface ListBotChatsOptions {
 }
 
 const WORKSPACE_LIST_CONCURRENCY = 8;
-
-type AgentListFilter = NonNullable<NonNullable<Parameters<PaseoApi["agents"]["list"]>[0]>["filter"]>;
-
-async function collectAgentPages(
-  api: PaseoApi,
-  filter: AgentListFilter,
-  signal: AbortSignal | undefined,
-  agents: Map<string, PaseoAgent>,
-  accept?: (agent: PaseoAgent) => boolean,
-): Promise<void> {
-  const cursors = new Set<string>();
-  let cursor: string | null = null;
-  do {
-    if (signal?.aborted) throw Object.assign(new Error("Loading chats was canceled."), { name: "AbortError" });
-    const result: Awaited<ReturnType<PaseoApi["agents"]["list"]>> = await api.agents.list({
-      filter,
-      sort: [{ key: "updated_at", direction: "desc" }],
-      page: { limit: 200, ...(cursor ? { cursor } : {}) },
-      ...(signal ? { signal } : {}),
-    });
-    for (const { agent } of result.entries) {
-      if (accept && !accept(agent)) continue;
-      const previous = agents.get(agent.id);
-      if (!previous || (Date.parse(agent.updatedAt) || 0) >= (Date.parse(previous.updatedAt) || 0)) agents.set(agent.id, agent);
-    }
-    cursor = result.pageInfo?.hasMore ? result.pageInfo.nextCursor : null;
-    if (result.pageInfo?.hasMore && (!cursor || cursors.has(cursor))) throw new Error("Paseo could not load the next page of chats. Retry the chat list.");
-    if (cursor) cursors.add(cursor);
-  } while (cursor);
-}
 
 async function resolveBotWorkspaceIds(
   api: PaseoApi,
@@ -122,57 +92,4 @@ export async function listBotChats(
       .map((agent) => ({ ...agent, activityAt: observeChatActivity(host, agent) })),
     "activity",
   );
-}
-
-function timestampValue(value: string | null | undefined): number {
-  const parsed = value ? Date.parse(value) : NaN;
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
-/** Order delegated subagents by urgency first, then newest activity. */
-export function sortSubagents(agents: readonly PaseoAgent[]): PaseoAgent[] {
-  return [...agents].sort((a, b) => {
-    const byBucket = bucketRank(chatBucket(a)) - bucketRank(chatBucket(b));
-    if (byBucket !== 0) return byBucket;
-    const byUpdated = timestampValue(b.updatedAt) - timestampValue(a.updatedAt);
-    if (byUpdated !== 0) return byUpdated;
-    const byCreated = timestampValue(b.createdAt) - timestampValue(a.createdAt);
-    if (byCreated !== 0) return byCreated;
-    return a.id.localeCompare(b.id);
-  });
-}
-
-async function reportingWorkspaceIds(api: PaseoApi, chatId: string, signal?: AbortSignal): Promise<Set<string>> {
-  const ids = new Set<string>();
-  if (signal?.aborted || typeof api.workspaces?.list !== "function") return ids;
-  try {
-    const { entries } = await api.workspaces.list({ filter: { includeBackground: true } });
-    for (const workspace of entries) {
-      if (reportTo(workspace.metadata)?.chatId === chatId) ids.add(workspace.id);
-    }
-  } catch (error) {
-    if (error instanceof Error && error.name === "AbortError") throw error;
-    // Agent markers still work when the host cannot list workspaces.
-  }
-  return ids;
-}
-
-/** Direct children and project agents that still report to the chat after detaching. */
-export async function listChatSubagents(
-  api: PaseoApi,
-  parentAgentId: string,
-  signal?: AbortSignal,
-): Promise<PaseoAgent[]> {
-  const agents = new Map<string, PaseoAgent>();
-  const isVisible = (agent: PaseoAgent) => agent.id !== parentAgentId && !agent.internal && !agent.labels?.[HELPER_LABEL];
-  const [, workspaceIds] = await Promise.all([
-    collectAgentPages(api, { labels: { [PARENT_AGENT_LABEL]: parentAgentId }, includeBackground: true }, signal, agents, isVisible),
-    reportingWorkspaceIds(api, parentAgentId, signal),
-  ]);
-  await collectAgentPages(api, { includeBackground: true }, signal, agents, (agent) => {
-    if (!isVisible(agent)) return false;
-    return reportTo(agent.metadata)?.chatId === parentAgentId ||
-      (agent.workspaceId != null && workspaceIds.has(agent.workspaceId));
-  });
-  return sortSubagents([...agents.values()].filter((agent) => !agent.archivedAt));
 }

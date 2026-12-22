@@ -1,10 +1,33 @@
 import { describe, expect, it, vi } from "vitest";
-import { listChatSubagents, sortSubagents } from "../client/chat-directory";
+import { createElement } from "react";
+import { act, create } from "react-test-renderer";
+import { listChatSubagents, sortSubagents } from "../shared/subagents";
+import { subagentsListRpc } from "../shared/rpc";
 import { canStopSubagent, subagentModelLabel, summarizeSubagents } from "../client/chat/subagents-logic";
 import type { PaseoAgent } from "../client/paseo";
 import { REPORT_TO_METADATA } from "../shared/handoff";
 
+const hooks = vi.hoisted(() => ({
+  rpc: vi.fn(),
+  queryOptions: null as null | { queryFn: (ctx: { signal?: AbortSignal }) => Promise<unknown> },
+  fetchQuery: vi.fn(),
+}));
 vi.mock("react-native", () => ({ Platform: { OS: "web" } }));
+vi.mock("@getpaseo/plugin/client", () => ({
+  getPaseoClient: () => null,
+  usePaseo: () => null,
+  useHosts: () => [],
+  useRpc: () => hooks.rpc,
+}));
+vi.mock("@tanstack/react-query", () => ({
+  useQuery: (options: { queryFn: (ctx: { signal?: AbortSignal }) => Promise<unknown> }) => {
+    hooks.queryOptions = options;
+    return { data: undefined };
+  },
+  useQueryClient: () => ({ fetchQuery: hooks.fetchQuery }),
+}));
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 function makeAgent(
   id: string,
@@ -137,6 +160,37 @@ describe("listChatSubagents", () => {
       "done-new",
       "done-old",
     ]);
+  });
+
+  it("preserves all agent snapshot fields in subagentsListRpc output and falls back to client scan on RPC failure", async () => {
+    const child = makeAgent("child-1", { metadata: { custom: true }, workspaceId: "wks-1" } as Partial<PaseoAgent>);
+    const parsed = subagentsListRpc.output.parse({ agents: [child] });
+    expect(parsed.agents[0]).toEqual(child);
+    expect(subagentsListRpc.input.safeParse({ parentAgentId: "parent-1", extra: true }).success).toBe(false);
+
+    const { useChatSubagents } = await import("../client/data");
+    const list = vi.fn(async ({ filter }: { filter: Record<string, unknown> }) => ({
+      entries: filter.labels ? [{ agent: child }] : [],
+      pageInfo: { hasMore: false, nextCursor: null },
+    }));
+    const host = { api: { agents: { list }, workspaces: { list: vi.fn() } }, key: "local", label: "Local", isLocal: true, online: true } as never;
+    hooks.fetchQuery.mockResolvedValueOnce([]);
+    hooks.rpc.mockReset();
+    hooks.rpc.mockRejectedValueOnce(new Error("unknown method"));
+
+    let renderer: ReturnType<typeof create> | undefined;
+    function Harness() {
+      useChatSubagents(host, "parent-1");
+      return null;
+    }
+    await act(async () => {
+      renderer = create(createElement(Harness));
+    });
+    const result = await hooks.queryOptions!.queryFn({});
+    expect(hooks.rpc).toHaveBeenCalledWith({ parentAgentId: "parent-1" });
+    expect(hooks.fetchQuery).toHaveBeenCalledTimes(1);
+    expect((result as PaseoAgent[]).map((agent) => agent.id)).toEqual(["child-1"]);
+    await act(async () => renderer!.unmount());
   });
 });
 

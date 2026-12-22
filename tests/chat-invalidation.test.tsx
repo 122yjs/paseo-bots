@@ -11,6 +11,7 @@ vi.mock("@getpaseo/plugin/client", () => ({
   getPaseoClient: () => null,
   usePaseo: () => state.paseo,
   useHosts: () => [],
+  useRpc: () => vi.fn(),
 }));
 vi.mock("@tanstack/react-query", () => ({
   useQuery: vi.fn(),

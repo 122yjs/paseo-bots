@@ -1,12 +1,14 @@
-import { getPaseoClient, usePaseo, useHosts } from "@getpaseo/plugin/client";
+import { getPaseoClient, usePaseo, useHosts, useRpc } from "@getpaseo/plugin/client";
 import type { PaseoAgent, PaseoApi } from "./paseo";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
 import { BOT_LABEL } from "../shared/bot";
 import { HELPER_LABEL, isBotWorkspace, isNotBotChat, PARENT_AGENT_LABEL, type BotWorkspaceCandidate, type BotWorkspaceIdentity } from "../shared/chat";
 import { paseoToolsState, type PaseoToolsConfig } from "../shared/paseo-tools";
+import { subagentsListRpc } from "../shared/rpc";
 import { chatBucket, orderChats } from "../shared/sidebar";
-import { listBotChats, listChatSubagents, sortSubagents, type BotChat } from "./chat-directory";
+import { listChatSubagents, sortSubagents } from "../shared/subagents";
+import { listBotChats, type BotChat } from "./chat-directory";
 import { isChatArchiving } from "./chat-archive";
 import { observeChatActivity } from "./chat-activity";
 import { tr } from "./i18n";
@@ -99,6 +101,23 @@ export function useHostWorkspaces(host: BotHost) {
   });
 }
 
+function fetchAllWorkspaces(queryClient: QueryClient, host: BotHost, signal?: AbortSignal) {
+  if (typeof host.api!.workspaces?.list !== "function") return undefined;
+  return queryClient
+    .fetchQuery({
+      queryKey: ["paseo-bots", "all-workspaces", host.key],
+      staleTime: 15_000,
+      queryFn: async () => (await host.api!.workspaces.list({ filter: { includeBackground: true } })).entries,
+    })
+    .then(
+      (entries) => entries,
+      (error) => {
+        if (signal?.aborted) throw error;
+        return undefined;
+      },
+    );
+}
+
 export function useBotChats(host: BotHost, bot: string | BotWorkspaceIdentity, enabled = true) {
   const queryClient = useQueryClient();
   const botId = typeof bot === "string" ? bot : bot.id;
@@ -114,22 +133,9 @@ export function useBotChats(host: BotHost, bot: string | BotWorkspaceIdentity, e
     // delivering them (#35), so every host is polled as a fallback.
     refetchInterval: enabled ? 30_000 : false,
     queryFn: ({ signal }): Promise<BotChat[]> => {
-      const workspaceIds =
-        typeof host.api!.workspaces?.list === "function"
-          ? queryClient
-              .fetchQuery({
-                queryKey: ["paseo-bots", "all-workspaces", host.key],
-                staleTime: 15_000,
-                queryFn: async () => (await host.api!.workspaces.list({ filter: { includeBackground: true } })).entries,
-              })
-              .then(
-                (workspaces) => workspaces.filter((workspace) => isBotWorkspace(workspace, identity)).map((workspace) => workspace.id),
-                (error) => {
-                  if (signal?.aborted) throw error;
-                  return undefined;
-                },
-              )
-          : undefined;
+      const workspaceIds = fetchAllWorkspaces(queryClient, host, signal)?.then((workspaces) =>
+        workspaces?.filter((workspace) => isBotWorkspace(workspace, identity)).map((workspace) => workspace.id),
+      );
       return listBotChats(host.api!, botId, signal, host.key, { bot: identity, ...(workspaceIds ? { workspaceIds } : {}) });
     },
   });
@@ -137,6 +143,8 @@ export function useBotChats(host: BotHost, bot: string | BotWorkspaceIdentity, e
 
 /** Child subagents spawned by a bot chat, including background ones hidden from Paseo's lists. */
 export function useChatSubagents(host: BotHost, chatId: string | null, enabled = true) {
+  const queryClient = useQueryClient();
+  const listRpc = useRpc(subagentsListRpc);
   return useQuery<PaseoAgent[]>({
     queryKey: ["paseo-bots", "subagents", host.key, chatId],
     enabled: enabled && !!host.api && !!chatId,
@@ -149,7 +157,17 @@ export function useChatSubagents(host: BotHost, chatId: string | null, enabled =
           return active ? 5_000 : 15_000;
         }
       : false,
-    queryFn: ({ signal }) => listChatSubagents(host.api!, chatId!, signal),
+    queryFn: async ({ signal }) => {
+      if (host.isLocal) {
+        try {
+          const result = await listRpc({ parentAgentId: chatId! });
+          return result.agents as unknown as PaseoAgent[];
+        } catch (error) {
+          if (signal?.aborted || (error instanceof Error && error.name === "AbortError")) throw error;
+        }
+      }
+      return listChatSubagents(host.api!, chatId!, signal, fetchAllWorkspaces(queryClient, host, signal));
+    },
   });
 }
 
