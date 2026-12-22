@@ -216,9 +216,8 @@ function createInvalidator(paseo: PaseoApi, queryClient: QueryClient, remove: ()
   let subscription: { release(): Promise<void> } | null = null;
   const pending = new Map<string, readonly unknown[]>();
   const probedWorkspaces = new Map<string, number>();
+  const workspaceProbes = new Map<string, { requested: Set<string>; queued: Set<string> }>();
   const abort = new AbortController();
-  let probeSeq = 0;
-  let appliedProbeSeq = 0;
   const flush = () => {
     timer = null;
     if (closed) return;
@@ -292,28 +291,61 @@ function createInvalidator(paseo: PaseoApi, queryClient: QueryClient, remove: ()
     probedWorkspaces.set(probeKey, now + WORKSPACE_PROBE_TTL_MS);
     return true;
   };
-  const probeWorkspace = (serverId: string, workspaceId: string) => {
-    if (typeof paseo.workspaces?.list !== "function") return;
-    if (!markWorkspaceProbed(`${serverId}\0${workspaceId}`)) return;
-    const seq = ++probeSeq;
+  const runWorkspaceProbe = (
+    serverId: string,
+    state: { requested: Set<string>; queued: Set<string> },
+    isFollowUp: boolean,
+  ) => {
     void listAllWorkspaces(paseo, abort.signal)
       .then((fresh) => {
         if (closed) return;
-        if (seq > appliedProbeSeq) {
-          appliedProbeSeq = seq;
-          queryClient.setQueryData(["paseo-bots", "all-workspaces", serverId], fresh);
+        queryClient.setQueryData(["paseo-bots", "all-workspaces", serverId], fresh);
+        const byId = new Map<string, (typeof fresh)[number]>();
+        for (const entry of fresh) {
+          if (!byId.has(entry.id)) byId.set(entry.id, entry);
         }
-        const found = fresh.find((entry) => entry.id === workspaceId);
-        if (!found) return;
-        for (const query of queryClient.getQueryCache().findAll({ queryKey: ["paseo-bots", "chats", serverId] })) {
-          const botId = typeof query.queryKey[3] === "string" ? query.queryKey[3] : undefined;
-          const metaBot = (query.meta as { bot?: BotWorkspaceIdentity } | undefined)?.bot;
-          if (botId && metaBot && isBotWorkspace(found, metaBot)) {
-            queue(["paseo-bots", "chats", serverId, botId]);
+        const chats = queryClient.getQueryCache().findAll({ queryKey: ["paseo-bots", "chats", serverId] });
+        const classify = (ids: Iterable<string>) => {
+          for (const id of ids) {
+            const found = byId.get(id);
+            if (!found) continue;
+            for (const query of chats) {
+              const botId = typeof query.queryKey[3] === "string" ? query.queryKey[3] : undefined;
+              const metaBot = (query.meta as { bot?: BotWorkspaceIdentity } | undefined)?.bot;
+              if (botId && metaBot && isBotWorkspace(found, metaBot)) {
+                queue(["paseo-bots", "chats", serverId, botId]);
+              }
+            }
+          }
+        };
+        classify(state.requested);
+        classify(state.queued);
+        if (!isFollowUp) {
+          const missing = [...state.queued].filter((id) => !byId.has(id));
+          if (missing.length > 0) {
+            state.requested = new Set(missing);
+            state.queued = new Set();
+            runWorkspaceProbe(serverId, state, true);
+            return;
           }
         }
+        workspaceProbes.delete(serverId);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!closed && workspaceProbes.get(serverId) === state) workspaceProbes.delete(serverId);
+      });
+  };
+  const probeWorkspace = (serverId: string, workspaceId: string) => {
+    if (typeof paseo.workspaces?.list !== "function") return;
+    if (!markWorkspaceProbed(`${serverId}\0${workspaceId}`)) return;
+    const active = workspaceProbes.get(serverId);
+    if (active) {
+      active.queued.add(workspaceId);
+      return;
+    }
+    const state = { requested: new Set([workspaceId]), queued: new Set<string>() };
+    workspaceProbes.set(serverId, state);
+    runWorkspaceProbe(serverId, state, false);
   };
   const routeUnlabeledAgent = (serverId: string, agent: PaseoAgent, activityAt: string) => {
     if (isNotBotChat(agent.labels)) return;
@@ -368,6 +400,7 @@ function createInvalidator(paseo: PaseoApi, queryClient: QueryClient, remove: ()
       timer = null;
       pending.clear();
       probedWorkspaces.clear();
+      workspaceProbes.clear();
       unsubscribe();
       void subscription?.release();
       remove();

@@ -418,4 +418,52 @@ describe("useChatInvalidation", () => {
     expect(workspacesList).not.toHaveBeenCalled();
     expect(p.invalidateQueries).not.toHaveBeenCalled();
   });
+
+  it("single-flights concurrent unknown workspace probes on an empty cache", async () => {
+    vi.useFakeTimers();
+    const botA = { id: "bot-a", name: "Alpha", cwd: null, chatWorkspace: "background" as const };
+    const botB = { id: "bot-b", name: "Beta", cwd: null, chatWorkspace: "background" as const };
+    const keyA = ["paseo-bots", "chats", "srv-1", "bot-a"] as const;
+    const keyB = ["paseo-bots", "chats", "srv-1", "bot-b"] as const;
+    let resolveList!: (value: { entries: Array<Record<string, unknown>>; pageInfo: { hasMore: boolean; nextCursor: null } }) => void;
+    const workspacesList = vi.fn(
+      () =>
+        new Promise<{ entries: Array<Record<string, unknown>>; pageInfo: { hasMore: boolean; nextCursor: null } }>((resolve) => {
+          resolveList = resolve;
+        }),
+    );
+    const p = setup(
+      [],
+      [
+        [keyA, { bot: botA }],
+        [keyB, { bot: botB }],
+      ],
+      workspacesList,
+    );
+    await act(async () => {
+      root = create(<Harness />);
+    });
+
+    await act(async () => {
+      for (let i = 0; i < 10; i += 1) {
+        p.emit(upsert({ id: `agent-${i}`, workspaceId: `wks-${i}`, labels: {} }));
+      }
+    });
+    expect(workspacesList).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveList({
+        entries: Array.from({ length: 10 }, (_, i) =>
+          i === 4
+            ? { id: `wks-${i}`, background: true, projectRootPath: "/data/Bots", workspaceDirectory: "/data/Bots/bot-a", title: "Alpha" }
+            : { id: `wks-${i}`, background: false, projectRootPath: `/projects/app-${i}`, workspaceDirectory: `/projects/app-${i}`, title: `App ${i}` },
+        ),
+        pageInfo: { hasMore: false, nextCursor: null },
+      });
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(1_500);
+    });
+    expect(workspacesList).toHaveBeenCalledTimes(1);
+    expect(p.invalidateQueries.mock.calls).toEqual([[{ queryKey: keyA }]]);
+  });
 });
