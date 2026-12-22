@@ -466,4 +466,75 @@ describe("useChatInvalidation", () => {
     expect(workspacesList).toHaveBeenCalledTimes(1);
     expect(p.invalidateQueries.mock.calls).toEqual([[{ queryKey: keyA }]]);
   });
+
+  it("drains unknown workspaces queued during a follow-up probe without dropping them", async () => {
+    vi.useFakeTimers();
+    const botA = { id: "bot-a", name: "Alpha", cwd: null, chatWorkspace: "background" as const };
+    const botB = { id: "bot-b", name: "Beta", cwd: null, chatWorkspace: "background" as const };
+    const keyA = ["paseo-bots", "chats", "srv-1", "bot-a"] as const;
+    const keyB = ["paseo-bots", "chats", "srv-1", "bot-b"] as const;
+    const resolvers: Array<(value: { entries: Array<Record<string, unknown>>; pageInfo: { hasMore: boolean; nextCursor: null } }) => void> = [];
+    const workspacesList = vi.fn(
+      () =>
+        new Promise<{ entries: Array<Record<string, unknown>>; pageInfo: { hasMore: boolean; nextCursor: null } }>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    const p = setup(
+      [],
+      [
+        [keyA, { bot: botA }],
+        [keyB, { bot: botB }],
+      ],
+      workspacesList,
+    );
+    await act(async () => {
+      root = create(<Harness />);
+    });
+
+    // Wave 1 starts initial probe; wave 2 queues during wave 1.
+    await act(async () => {
+      p.emit(upsert({ id: "agent-1", workspaceId: "wks-1", labels: {} }));
+      p.emit(upsert({ id: "agent-2", workspaceId: "wks-2", labels: {} }));
+    });
+    expect(workspacesList).toHaveBeenCalledTimes(1);
+
+    // Wave 1 resolves without wks-2 -> starts follow-up probe.
+    await act(async () => {
+      resolvers.shift()!({
+        entries: [{ id: "wks-1", background: false, projectRootPath: "/projects/one", workspaceDirectory: "/projects/one", title: "One" }],
+        pageInfo: { hasMore: false, nextCursor: null },
+      });
+      await Promise.resolve();
+    });
+    expect(workspacesList).toHaveBeenCalledTimes(2);
+
+    // Wave 3 arrives while follow-up probe is still in flight.
+    await act(async () => {
+      p.emit(upsert({ id: "agent-3", workspaceId: "wks-3", labels: {} }));
+    });
+    expect(workspacesList).toHaveBeenCalledTimes(2);
+
+    // Follow-up probe resolves with wks-2 only (wks-3 not yet in snapshot) -> drains wks-3 next.
+    await act(async () => {
+      resolvers.shift()!({
+        entries: [{ id: "wks-2", background: false, projectRootPath: "/projects/two", workspaceDirectory: "/projects/two", title: "Two" }],
+        pageInfo: { hasMore: false, nextCursor: null },
+      });
+      await Promise.resolve();
+    });
+    expect(workspacesList).toHaveBeenCalledTimes(3);
+
+    // Final drain finds wks-3 owned by botA and invalidates only botA, then stops.
+    await act(async () => {
+      resolvers.shift()!({
+        entries: [{ id: "wks-3", background: true, projectRootPath: "/data/Bots", workspaceDirectory: "/data/Bots/bot-a", title: "Alpha" }],
+        pageInfo: { hasMore: false, nextCursor: null },
+      });
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(1_500);
+    });
+    expect(workspacesList).toHaveBeenCalledTimes(3);
+    expect(p.invalidateQueries.mock.calls).toEqual([[{ queryKey: keyA }]]);
+  });
 });

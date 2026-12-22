@@ -295,7 +295,6 @@ function createInvalidator(paseo: PaseoApi, queryClient: QueryClient, remove: ()
   const runWorkspaceProbe = (
     serverId: string,
     state: { requested: Set<string>; queued: Set<string> },
-    isFollowUp: boolean,
   ) => {
     void listAllWorkspaces(paseo, abort.signal)
       .then((fresh) => {
@@ -321,14 +320,12 @@ function createInvalidator(paseo: PaseoApi, queryClient: QueryClient, remove: ()
         };
         classify(state.requested);
         classify(state.queued);
-        if (!isFollowUp) {
-          const missing = [...state.queued].filter((id) => !byId.has(id));
-          if (missing.length > 0) {
-            state.requested = new Set(missing);
-            state.queued = new Set();
-            runWorkspaceProbe(serverId, state, true);
-            return;
-          }
+        const missing = [...state.queued].filter((id) => !byId.has(id));
+        if (missing.length > 0) {
+          state.requested = new Set(missing);
+          state.queued = new Set();
+          runWorkspaceProbe(serverId, state);
+          return;
         }
         workspaceProbes.delete(serverId);
       })
@@ -346,7 +343,7 @@ function createInvalidator(paseo: PaseoApi, queryClient: QueryClient, remove: ()
     }
     const state = { requested: new Set([workspaceId]), queued: new Set<string>() };
     workspaceProbes.set(serverId, state);
-    runWorkspaceProbe(serverId, state, false);
+    runWorkspaceProbe(serverId, state);
   };
   const routeUnlabeledAgent = (serverId: string, agent: PaseoAgent, activityAt: string) => {
     if (isNotBotChat(agent.labels)) return;
